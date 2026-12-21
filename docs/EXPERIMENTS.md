@@ -6,19 +6,26 @@ This repository contains the code used for the CSI indoor localisation experimen
 ## Repository structure
 
 ```text
-Li_Wang_Yau_Derek_UG_Project_SuppMat/
+csi-indoor-localisation/
 ├── README.md
 ├── requirements.txt
-└── src/
-    ├── convert_qiang_dataset.py
-    ├── figshare_intel5300_prepare.py
-    ├── deepfi_pipeline.py
-    ├── classical_csi_baselines_windowed.py
-    ├── cnn_csi_windowed.py
-    ├── tcn_csi_windowed.py
-    ├── transformer_csi_windowed.py
-    └── transformer_csi_tuned.py
+├── docs/
+│   └── EXPERIMENTS.md
+├── src/
+│   ├── csi_common.py                 shared cleaning, scaling, windows, splits, metrics
+│   ├── csi_training.py               shared training and evaluation loop for the neural models
+│   ├── convert_qiang_dataset.py
+│   ├── figshare_intel5300_prepare.py
+│   ├── deepfi_pipeline.py
+│   ├── classical_csi_baselines_windowed.py
+│   ├── cnn_csi_windowed.py
+│   ├── tcn_csi_windowed.py
+│   ├── transformer_csi_windowed.py
+│   └── transformer_csi_tuned.py
+└── tests/                            tests on synthetic data (python -m pytest tests)
 ```
+
+The model classes are unchanged from the submitted version, so checkpoints trained with it still load. Processed `.npz` files made by the submitted version should be prepared again: the old Lab preparation turned 71 of the 90 features into NaN (the scripts now refuse such files), and old files carry no coordinate unit or recording ids.
 
 
 ## 1. Setup
@@ -26,7 +33,7 @@ Li_Wang_Yau_Derek_UG_Project_SuppMat/
 Open Windows Command Prompt in the project folder.
 
 ```bat
-cd path\to\Li_Wang_Yau_Derek_UG_Project_SuppMat
+cd path\to\csi-indoor-localisation
 python -m venv .venv
 .venv\Scripts\activate
 python -m pip install --upgrade pip
@@ -52,7 +59,7 @@ https://github.com/qiang5love1314/CSI-dataset
 Place it under:
 
 ```text
-path\to\Li_Wang_Yau_Derek_UG_Project_SuppMat\CSI-dataset
+path\to\csi-indoor-localisation\CSI-dataset
 ```
 
 The Qiang dataset contains the Lab and Meeting Room scenarios. The raw files are named like `coordinate715.mat`, where the coordinate code is converted into x/y position by `convert_qiang_dataset.py`.
@@ -68,7 +75,7 @@ https://figshare.com/articles/dataset/WiFi_CSI_dataset_for_device-to-device_loca
 Extract the 10 `.mat` files into:
 
 ```text
-path\to\Li_Wang_Yau_Derek_UG_Project_SuppMat\figshare_intel5300\wifi_csi_data_loc
+path\to\csi-indoor-localisation\figshare_intel5300\wifi_csi_data_loc
 ```
 
 Expected filenames include:
@@ -96,12 +103,30 @@ python src\deepfi_pipeline.py prepare --raw-root data\qiang_lab_converted --out-
 python src\deepfi_pipeline.py prepare --raw-root data\qiang_meeting_converted --out-dir runs\meeting_prepared --train-ratio 0.8
 ```
 
+Coordinate units. The folder names hold survey-grid indices, not metres, so errors are reported in grid units (`mean_error_grid` and so on). The dataset does not state the distance between grid points. If you know it, add `--grid-spacing-m <metres>` to `prepare`, and errors are reported in metres (`mean_error_m`). Do not guess the spacing.
+
+Other behaviour to know:
+
+- `-inf` values occur in 34 Lab files. Each is set to its feature's training minimum before scaling.
+- Each source file is one recording. Its id is saved as `rec_train`/`rec_test`, and packet windows never span two recordings.
+- The test split is the last `1 - train-ratio` of packets at each reference point, recorded in the same session as the training packets.
+- `convert_qiang_dataset.py` skips files it has already converted, so running it twice does not duplicate recordings.
+
 Check processed shapes.
 
 ```bat
 python -c "import numpy as np; d=np.load(r'runs\lab_prepared\processed_dataset.npz'); print(d['X_train'].shape, d['X_test'].shape, len(set(d['rp_train'].tolist())))"
 python -c "import numpy as np; d=np.load(r'runs\meeting_prepared\processed_dataset.npz'); print(d['X_train'].shape, d['X_test'].shape, len(set(d['rp_train'].tolist())))"
 ```
+
+## Model selection and validation
+
+The CNN, TCN and Transformer scripts hold out part of the training windows for validation. That validation set chooses the saved checkpoint and, in `tune`, the configuration.
+
+- `--val-split block` (default): the last `--val-ratio` of windows in each recording. Validation is then later in time than training.
+- `--val-split random`: windows drawn at random within each class, as in the submitted version. Use this only to compare with earlier results.
+
+`transformer_csi_tuned.py tune` ranks configurations by validation mean error, with validation NLL as the tie-break, and evaluates only the selected configuration on the test split (`best_run_test/`). The submitted version evaluated every configuration on the test split and ranked by test error, which makes the selected result optimistic.
 
 ## 4. Run classical baselines
 
@@ -167,6 +192,8 @@ python src\tcn_csi_windowed.py evaluate --processed runs\meeting_prepared\proces
 
 ## 8. Run tuned Transformer
 
+The final configuration used in the report ("Focus C": `d_model` 128, 2 layers, feed-forward 384) is not one of the `tune` presets, so these commands train it directly. Add `--val-split random` to reproduce the submitted validation split.
+
 Final Lab model:
 
 ```bat
@@ -231,7 +258,16 @@ python src\transformer_csi_tuned.py train --processed runs\fig_trainminus60_test
 python src\transformer_csi_tuned.py evaluate --processed runs\fig_trainminus60_test30_50k\processed_dataset.npz --model runs\transformer_fig_trainminus60_test30_50k\models\best_transformer.pt --out-dir runs\transformer_fig_trainminus60_test30_50k_eval_argmax --aggregation argmax
 ```
 
-## 11. Check results
+## 11. Run the tests
+
+```bat
+python -m pip install pytest
+python -m pytest tests
+```
+
+The tests use small synthetic datasets and finish in about a minute on CPU.
+
+## 12. Check results
 
 Print all metric files:
 
@@ -248,7 +284,7 @@ python -c "from pathlib import Path; paths=sorted(list(Path('runs').rglob('metri
 notepad ALL_REPORT_METRICS_DUMP.txt
 ```
 
-## 12. Expected outputs
+## 13. Expected outputs
 
 Each experiment writes outputs into `runs\...`, including:
 

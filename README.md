@@ -22,9 +22,13 @@ These figures come from the submitted project report; they have not been indepen
 
 | Experiment | Model | Mean localisation error |
 | --- | --- | --- |
-| Qiang Lab, matched conditions | Tuned Transformer | 0.109 m |
-| Qiang Meeting Room, matched conditions | Tuned Transformer | 0.040 m |
+| Qiang Lab, matched conditions | Tuned Transformer | 0.109 grid units |
+| Qiang Meeting Room, matched conditions | Tuned Transformer | 0.040 grid units |
 | Figshare, 30° training → −60° testing | Transformer | 1.686 m |
+
+**Units.** The submitted report gave the two Qiang figures in metres, but the Qiang coordinates are survey-grid indices (Lab up to 21 × 23, Meeting Room up to 16 × 11), not metres. The scripts now report these errors in grid units. The spacing between grid points is not stated in the dataset; until it is confirmed, the Qiang errors should not be read as metres. If the spacing is known, `deepfi_pipeline.py prepare --grid-spacing-m <spacing>` converts the coordinates to metres. Figshare coordinates come from transmitter distances in metres, so its errors are in metres.
+
+**Model selection.** The tuning script used for the report ranked Transformer configurations by test error, and validated on windows drawn at random from the same recordings as training. Choosing a configuration by its test error makes that test error optimistic, and a random validation split sits next to near-identical training windows, so it says little about which checkpoint or configuration generalises. The scripts now rank by validation results only and, by default, validate on the last part of each recording (see [experiment instructions](docs/EXPERIMENTS.md#model-selection-and-validation)). The reported Qiang figures have not yet been re-run under these rules.
 
 **The key finding:** strong performance on matched train/test conditions did not establish robustness to a new transmitter orientation.
 
@@ -56,18 +60,30 @@ python -m pip install -r requirements.txt
 
 See [experiment instructions](docs/EXPERIMENTS.md) for dataset acquisition, preprocessing, training and evaluation commands. Run those commands from the repository root. The original instructions use Windows paths; adapt separators on other platforms.
 
-Datasets, trained weights and generated results are not bundled. Full experiments require downloading the referenced datasets and may benefit from a GPU. Dependency versions and a tested Python version have not yet been recorded; installation and end-to-end execution remain to be verified.
+Datasets, trained weights and generated results are not bundled. Full experiments require downloading the referenced datasets and may benefit from a GPU.
+
+### Tests
+
+```sh
+python -m pip install pytest
+python -m pytest tests
+```
+
+The tests build small synthetic datasets, so no download is needed. They cover data preparation (including MATLAB v7.3 files and `-inf` values), windowing, validation splits, tuning selection and units. They also train and evaluate every model script for a few epochs on CPU. They pass on Python 3.13 with PyTorch 2.16 on CPU. Passing tests show that the scripts run and handle these cases; they do not reproduce the reported results.
 
 ## Repository structure
 
-- `src/`: data preparation, baselines and neural model scripts.
-- `docs/EXPERIMENTS.md`: original experimental workflow, with one broken command line repaired.
+- `src/`: data preparation, baselines and neural model scripts. `csi_common.py` and `csi_training.py` hold the helpers the scripts share.
+- `tests/`: tests on synthetic data.
+- `docs/EXPERIMENTS.md`: experimental workflow and command lines.
 - `requirements.txt`: original dependency list.
 
 ## Limitations and next steps
 
-- Validate generalisation using capture/session-separated splits and unseen environments.
-- Record dependency versions and add small preprocessing/evaluation tests.
+- Re-run the Qiang experiments with validation-only model selection and block validation, over several seeds.
+- Confirm the Qiang grid spacing before quoting any Qiang error in metres.
+- The Qiang test split is the last 20 % of packets at each reference point, from the same session as training. Validate generalisation using capture/session-separated splits and unseen environments.
+- Pin dependency versions.
 - Preserve raw run metrics and seed/configuration records alongside future reproduced results.
 - Investigate orientation shift and domain adaptation before making deployment claims.
 
