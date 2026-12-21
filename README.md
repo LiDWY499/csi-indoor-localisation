@@ -15,6 +15,7 @@ GPS is unreliable indoors. Wi-Fi Channel State Information (CSI) captures signal
 - DeepFi-style, CNN, TCN and Transformer implementations using PyTorch.
 - Evaluation using localisation error and threshold-based metrics.
 - A separate orientation-transfer experiment to probe distribution shift.
+- An orientation-adaptation experiment comparing source-only training with feature standardisation, CORAL, AdaBN, domain-adversarial training (DANN) and few-shot fine-tuning on the same held-out target data.
 
 ## Reported results
 
@@ -76,6 +77,7 @@ The tests build small synthetic datasets, so no download is needed. They cover d
 - `src/`: data preparation, baselines and neural model scripts. `csi_common.py` and `csi_training.py` hold the helpers the scripts share.
 - `tests/`: tests on synthetic data.
 - `docs/EXPERIMENTS.md`: experimental workflow and command lines.
+- `docs/MODELS.md`: what each model does in the code, and the published work it builds on.
 - `requirements.txt`: original dependency list.
 
 ## Limitations and next steps
@@ -85,7 +87,7 @@ The tests build small synthetic datasets, so no download is needed. They cover d
 - The Qiang test split is the last 20 % of packets at each reference point, from the same session as training. Validate generalisation using capture/session-separated splits and unseen environments.
 - Pin dependency versions.
 - Preserve raw run metrics and seed/configuration records alongside future reproduced results.
-- Investigate orientation shift and domain adaptation before making deployment claims.
+- Run the orientation-adaptation experiment on the Figshare data (the script exists; no results yet).
 
 ## Attribution and provenance
 

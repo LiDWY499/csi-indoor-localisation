@@ -10,7 +10,8 @@ csi-indoor-localisation/
 ├── README.md
 ├── requirements.txt
 ├── docs/
-│   └── EXPERIMENTS.md
+│   ├── EXPERIMENTS.md
+│   └── MODELS.md                     model descriptions and references
 ├── src/
 │   ├── csi_common.py                 shared cleaning, scaling, windows, splits, metrics
 │   ├── csi_training.py               shared training and evaluation loop for the neural models
@@ -21,7 +22,8 @@ csi-indoor-localisation/
 │   ├── cnn_csi_windowed.py
 │   ├── tcn_csi_windowed.py
 │   ├── transformer_csi_windowed.py
-│   └── transformer_csi_tuned.py
+│   ├── transformer_csi_tuned.py
+│   └── orientation_adaptation.py     orientation-adaptation experiment (section 14)
 └── tests/                            tests on synthetic data (python -m pytest tests)
 ```
 
@@ -298,5 +300,40 @@ models\best_*.pt
 train_history.json
 tune_results_ranked.csv
 ```
+
+## 14. Orientation-adaptation experiment
+
+`src/orientation_adaptation.py` asks how much of the orientation gap can be closed with a little target-orientation data. It reads a cross-orientation file from section 9 (`train30-testminus60` or `trainminus60-test30`): the training split is the source orientation and the test split is the target.
+
+Each target recording is cut in time. The first `--adapt-fraction` (default 0.5) is the adaptation pool; the rest is the evaluation part. Every method is scored on the same evaluation part, which no method trains on. The methods are described in [MODELS.md](MODELS.md#orientation-adaptation-orientation_adaptationpy):
+
+- `source_only`: no adaptation.
+- `standardise`, `coral`, `adabn`, `dann`: use the pool without labels.
+- `fewshot_k<k>`: fine-tune the source model on the first k labelled windows of each target recording (`--shots`).
+- `oracle`: train on the whole labelled pool. An upper reference, not an adaptation method.
+- `--with-knn` adds k-NN versions of source-only, standardise, CORAL and oracle.
+
+Checkpoints are chosen on source validation data only (for the oracle, on its own pool), so no method sees target labels beyond what its row says. Each neural method runs once per seed (`--seeds`, default 0 1 2).
+
+```bat
+python src\orientation_adaptation.py --processed runs\fig_train30_testminus60_50k\processed_dataset.npz --out-dir runs\adapt_tcn_train30_testminus60 --model tcn --with-knn
+python src\orientation_adaptation.py --processed runs\fig_trainminus60_test30_50k\processed_dataset.npz --out-dir runs\adapt_tcn_trainminus60_test30 --model tcn --with-knn
+```
+
+Use `--model cnn` or `--model transformer` for the other networks; AdaBN is skipped for the Transformer, which has no BatchNorm. Outputs:
+
+```text
+results.csv     one row per method and seed
+summary.csv     mean and standard deviation across seeds
+summary.md      the same as a table, with the chance level
+config.json     settings, packet counts and chance level
+```
+
+Reading the results:
+
+- The labels are the 5 transmitter distances, so chance accuracy is 20 %. `summary.md` also gives the mean error of a uniform guess.
+- The pool and the evaluation part come from the same recording, so the evaluation part is close in time to the adaptation data. Adapting once and then testing on a later session is a harder test, and these datasets cannot show it.
+- With two orientations, "orientation" is one fixed pair of angles. A result here does not show robustness to other angles, devices or rooms.
+
 
 
