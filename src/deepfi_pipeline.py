@@ -194,6 +194,8 @@ class RPData:
     x: float
     y: float
     packets: np.ndarray
+    # Recording id of each packet, unique across the dataset (one per source file).
+    recs: np.ndarray
 
 
 def discover_rp_dirs(raw_root: Path) -> List[Path]:
@@ -206,10 +208,11 @@ def discover_rp_dirs(raw_root: Path) -> List[Path]:
 def load_raw_dataset(raw_root: Path, max_packets_per_rp: Optional[int] = None) -> List[RPData]:
     rp_dirs = discover_rp_dirs(raw_root)
     rps: List[RPData] = []
+    next_rec = 0
 
     for rp_id, rp_dir in enumerate(rp_dirs):
         x, y = parse_coords_from_name(rp_dir.name)
-        chunks = []
+        chunks, rec_chunks = [], []
         for f in sorted(rp_dir.rglob("*")):
             if not f.is_file():
                 continue
@@ -223,18 +226,21 @@ def load_raw_dataset(raw_root: Path, max_packets_per_rp: Optional[int] = None) -
             if arr.size == 0:
                 continue
             chunks.append(arr)
+            rec_chunks.append(np.full(len(arr), next_rec, dtype=np.int64))
+            next_rec += 1
         if not chunks:
             raise ValueError(f"No readable CSI files found in {rp_dir}")
         packets = np.concatenate(chunks, axis=0)
+        recs = np.concatenate(rec_chunks)
         if max_packets_per_rp is not None and packets.shape[0] > max_packets_per_rp:
-            packets = packets[:max_packets_per_rp]
-        rps.append(RPData(rp_id=rp_id, x=x, y=y, packets=packets))
+            packets, recs = packets[:max_packets_per_rp], recs[:max_packets_per_rp]
+        rps.append(RPData(rp_id=rp_id, x=x, y=y, packets=packets, recs=recs))
     return rps
 
 
 def split_train_test_by_packet(rps: List[RPData], train_ratio: float = 0.8) -> Dict[str, np.ndarray]:
-    X_train, y_train, rp_train = [], [], []
-    X_test, y_test, rp_test = [], [], []
+    X_train, y_train, rp_train, rec_train = [], [], [], []
+    X_test, y_test, rp_test, rec_test = [], [], [], []
     counts = {}
 
     for rp in rps:
@@ -249,11 +255,13 @@ def split_train_test_by_packet(rps: List[RPData], train_ratio: float = 0.8) -> D
         X_train.append(train)
         y_train.append(np.tile(np.array([[rp.x, rp.y]], dtype=np.float32), (train.shape[0], 1)))
         rp_train.append(np.full((train.shape[0],), rp.rp_id, dtype=np.int64))
+        rec_train.append(rp.recs[:n_train])
 
         if len(test) > 0:
             X_test.append(test)
             y_test.append(np.tile(np.array([[rp.x, rp.y]], dtype=np.float32), (test.shape[0], 1)))
             rp_test.append(np.full((test.shape[0],), rp.rp_id, dtype=np.int64))
+            rec_test.append(rp.recs[n_train:])
 
         counts[rp.rp_id] = {"train": int(train.shape[0]), "test": int(test.shape[0])}
 
@@ -261,6 +269,7 @@ def split_train_test_by_packet(rps: List[RPData], train_ratio: float = 0.8) -> D
         "X_train": np.concatenate(X_train, axis=0).astype(np.float32),
         "y_train": np.concatenate(y_train, axis=0).astype(np.float32),
         "rp_train": np.concatenate(rp_train, axis=0).astype(np.int64),
+        "rec_train": np.concatenate(rec_train).astype(np.int64),
         "rp_coords": np.array([[rp.rp_id, rp.x, rp.y] for rp in rps], dtype=np.float32),
         "counts": counts,
     }
@@ -268,10 +277,12 @@ def split_train_test_by_packet(rps: List[RPData], train_ratio: float = 0.8) -> D
         result["X_test"] = np.concatenate(X_test, axis=0).astype(np.float32)
         result["y_test"] = np.concatenate(y_test, axis=0).astype(np.float32)
         result["rp_test"] = np.concatenate(rp_test, axis=0).astype(np.int64)
+        result["rec_test"] = np.concatenate(rec_test).astype(np.int64)
     else:
         result["X_test"] = np.zeros((0, 90), dtype=np.float32)
         result["y_test"] = np.zeros((0, 2), dtype=np.float32)
         result["rp_test"] = np.zeros((0,), dtype=np.int64)
+        result["rec_test"] = np.zeros((0,), dtype=np.int64)
     return result
 
 
@@ -426,6 +437,8 @@ def cmd_prepare(args):
         X_test=X_test,
         y_test=split["y_test"],
         rp_test=split["rp_test"],
+        rec_train=split["rec_train"],
+        rec_test=split["rec_test"],
         rp_coords=split["rp_coords"],
         coord_unit=coord_unit,
     )
@@ -502,6 +515,7 @@ def load_trained_models(model_dir: Path, device: torch.device):
 def cmd_evaluate(args):
     proc = load_processed(Path(args.processed))
     X_test, y_test, rp_test, unit = proc["X_test"], proc["y_test"], proc["rp_test"], proc["coord_unit"]
+    rec_test = proc["rec_test"]
 
     device = torch.device("cuda" if torch.cuda.is_available() and not args.cpu else "cpu")
     rp_models, rp_coords = load_trained_models(Path(args.model_dir), device)
@@ -510,8 +524,8 @@ def cmd_evaluate(args):
     total_windows = 0
     rp_window_counts = {}
     for rp_id in unique_rps:
-        X_rp = X_test[rp_test == rp_id]
-        count = len(chunk_array(X_rp, args.window_size))
+        mask = rp_test == rp_id
+        count = sum(len(chunk_array(X_test[mask][rec_test[mask] == r], args.window_size)) for r in np.unique(rec_test[mask]))
         rp_window_counts[rp_id] = count
         total_windows += count
 
@@ -521,10 +535,13 @@ def cmd_evaluate(args):
     done = 0
 
     for rp_idx, rp_id in enumerate(unique_rps, start=1):
-        X_rp = X_test[rp_test == rp_id]
-        y_rp = y_test[rp_test == rp_id]
-        windows = chunk_array(X_rp, args.window_size)
-        y_windows = chunk_array(y_rp, args.window_size)
+        mask = rp_test == rp_id
+        # Windows stay inside one recording, as in the other scripts.
+        windows, y_windows = [], []
+        for r in np.unique(rec_test[mask]):
+            sel = mask & (rec_test == r)
+            windows += chunk_array(X_test[sel], args.window_size)
+            y_windows += chunk_array(y_test[sel], args.window_size)
 
         for window_idx, (wX, wy) in enumerate(zip(windows, y_windows), start=1):
             result = localise_packet_window(wX, rp_models, rp_coords, device, lambda_sigma=args.lambda_sigma, top_k=args.top_k)

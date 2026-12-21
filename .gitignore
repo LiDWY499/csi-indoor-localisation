@@ -12,3 +12,4 @@ figshare_intel5300/
 *.npz
 *.mat
 .DS_Store
+.pytest_cache/
