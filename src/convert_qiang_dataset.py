@@ -1,14 +1,16 @@
+
+
+
 from __future__ import annotations
 
-# Convert Qiang coordinate files into RP folders.
-
+# Converts the Qiang dataset into reference-point folders.
 import argparse
+import filecmp
 import re
 import shutil
 from pathlib import Path
 
 
-# Parse Qiang coordinate filenames into x and y values.
 def parse_coordinate_stem(stem: str) -> tuple[int, int]:
     m = re.search(r"coordinate\s*([0-9]+)$", stem, re.IGNORECASE)
     if not m:
@@ -21,7 +23,7 @@ def parse_coordinate_stem(stem: str) -> tuple[int, int]:
     return x, y
 
 
-# Program entry point.
+# Command-line entry point.
 def main() -> None:
     parser = argparse.ArgumentParser(description="Convert qiang CSI dataset layout")
     parser.add_argument("--src", type=Path, required=True, help="Path to the downloaded repository or one scenario folder")
@@ -46,14 +48,19 @@ def main() -> None:
 
     op = shutil.copy2 if args.copy else shutil.move
 
-    count = 0
+    count = skipped = 0
     for f in files:
         x, y = parse_coordinate_stem(f.stem)
         rp_dir = dst / f"x_{x}_y_{y}"
         rp_dir.mkdir(parents=True, exist_ok=True)
         target = rp_dir / f.name
+        # A second run must not store the same recording twice: the copies would land in the
+        # test split and leak training packets into it.
+        existing = [rp_dir / f.name, *rp_dir.glob(f"{f.stem}_*{f.suffix}")]
+        if any(e.exists() and filecmp.cmp(f, e, shallow=False) for e in existing):
+            skipped += 1
+            continue
         if target.exists():
-
             base = target.stem
             ext = target.suffix
             idx = 2
@@ -63,6 +70,8 @@ def main() -> None:
         op(f, target)
         count += 1
 
+    if skipped:
+        print(f"Skipped {skipped} files that were already converted.")
     print(f"Done. Converted {count} files into folder-per-reference-point format at: {dst}")
 
 
