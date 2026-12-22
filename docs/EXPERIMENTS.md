@@ -25,6 +25,7 @@ csi-indoor-localisation/
 │   ├── transformer_csi_windowed.py
 │   ├── transformer_csi_tuned.py
 │   ├── matched_benchmark.py          all models on one dataset (section 16)
+│   ├── held_out_points.py            locating points left out of training (section 17)
 │   ├── direction_adaptation.py       direction-adaptation experiment (section 14)
 │   └── angle_estimation.py           transmitter angle from antenna phases (section 15)
 └── tests/                            tests on synthetic data (python -m pytest tests)
@@ -379,7 +380,7 @@ python src\matched_benchmark.py --processed runs\lab_prepared\processed_dataset.
 
 - Neural models and the Random Forest run with five seeds (`--seeds`). k-NN and the SVM have no randomness and run once.
 - All models score every test packet or window, and each window gives one reference point (highest score).
-- The SVM and the Random Forest train on at most 200 packets per reference point, spread evenly over the training packets. Raise `--svm-max-per-class` and `--rf-max-per-class` to use more, at a large cost in time. k-NN uses all training packets, and the neural models use 90 % of the training windows, with the rest for validation. State this when comparing them. The validation packets are the last of each recording and closest in time to the test packets, so training on them could favour the classical models.
+- The SVM and the Random Forest train on at most 200 packets per reference point, spread evenly over the training packets. Raise `--svm-max-per-class` and `--rf-max-per-class` to use more, at a large cost in time. k-NN uses all training packets, and the neural models use 90 % of the training windows, with the rest for validation. State this when comparing them. The validation packets are the last of each recording and closest in time to the test packets, so training on them could favour the classical models. `--no-val-classical` adds a second version of each classical model trained without them (`knn_no_val` and so on). It can be added to a finished benchmark: use the same command and folder, and only the new models run.
 - In each window, k-NN and the Random Forest average packet probabilities. The SVM takes one vote per packet.
 - `--order-test` asks whether the neural models use packet order. `shuffled_test` gives the normal model windows with their packets shuffled. `shuffled_both` trains and tests on shuffled windows. If `shuffled_both` matches the normal model, packet order adds nothing useful on this dataset.
 - Finished runs are kept in `predictions/`. If the script is interrupted, run the same command again to continue.
@@ -387,3 +388,28 @@ python src\matched_benchmark.py --processed runs\lab_prepared\processed_dataset.
 Outputs: `summary.md` (tables), `summary.csv`, `comparisons.csv` (differences from the Transformer, and from the unshuffled model), `runs.csv` (one row per seed) and `config.json` (settings, dataset size and guessing references).
 
 The 95 % intervals resample reference points, because windows from one point are nearly copies of each other. They describe this session only: the training and test packets come from the same recordings. `error when wrong` and `wrong answers at the nearest point` help explain why the two rooms differ. Results: [RESULTS.md](RESULTS.md#qiang-lab-and-meeting-room-matched-benchmark).
+
+## 17. Held-out reference points (Qiang Lab and Meeting Room)
+
+The benchmark in section 16 tests on later packets from recordings the models were trained on. `src/held_out_points.py` leaves whole reference points out of training and asks the models to place them. It needs no new data.
+
+```bat
+python src\held_out_points.py --processed runs\meeting_prepared\processed_dataset.npz --out-dir runs\held_out_meeting
+python src\held_out_points.py --processed runs\lab_prepared\processed_dataset.npz --out-dir runs\held_out_lab
+```
+
+- The points are split at random into five folds. Each point is held out once, and most of its neighbours stay in training, which is the easy case.
+- In each fold, 10 % of the remaining points choose the epoch of the neural models and the k of k-NN. No model trains on them. The held-out points are used only for the final score.
+- `cnn_class`, `tcn_class` and `transformer_class` are the classifiers of section 16. They answer with the average of the training points, weighted by probability. `_coord` versions predict coordinates directly.
+- `_last_epoch` rows show the fully trained model. The chosen epoch can be an early one, before the model has learnt even its training points, so read both.
+- k-NN compares each window with the average signal of each point. The Random Forest predicts coordinates and uses at most 200 packets per point.
+- The amplitude scaling from `prepare` used the training packets of all points, including held-out ones. It is one shift and scale per feature.
+
+How to read `summary.md`:
+
+- `constant` is the best single answer for the training points. A model shows knowledge of position only if its difference from `constant` is below zero with an interval that excludes zero.
+- `nearest_training_point` is the best that an answer limited to training points could do.
+- `Error at known points` should be low for a trained model. If it is high, the model was not trained enough for its held-out error to mean much.
+- The signal map uses no model. It shows whether points close together on the map have more similar signals than points far apart.
+
+A good result would not rule out effects of recording order: neighbouring points may have been recorded one after another. A poor result would not say why: the signal may change too quickly over the grid spacing, or each recording may carry its own marks.

@@ -9,6 +9,9 @@ from __future__ import annotations
 # - --order-test asks whether packet order matters. "shuffled_test" scores the normal model on windows
 #   whose packets are shuffled. "shuffled_both" trains and tests on shuffled windows; if it matches the
 #   normal model, order adds nothing the model needs.
+# - --no-val-classical also trains the classical models without the validation packets. Those are the last
+#   training packets of each recording, closest in time to the test packets, and the neural models never
+#   train on them. The extra results are named knn_no_val, svm_no_val and rf_no_val.
 import argparse
 import csv
 import json
@@ -154,7 +157,7 @@ def run(args) -> List[Dict]:
     ensure_dir(out / "predictions")
 
     # Finished runs are kept, so an interrupted benchmark can continue, but only with the same settings.
-    settings = {k: v for k, v in vars(args).items() if k not in {"out_dir", "models", "seeds", "order_test", "jobs", "bootstrap", "reference", "predict_batch"}}
+    settings = {k: v for k, v in vars(args).items() if k not in {"out_dir", "models", "seeds", "order_test", "jobs", "bootstrap", "reference", "predict_batch", "no_val_classical"}}
     settings["processed"] = str(Path(args.processed).resolve())
     if (out / "config.json").exists():
         if json.loads((out / "config.json").read_text(encoding="utf-8"))["settings"] != settings:
@@ -196,6 +199,11 @@ def run(args) -> List[Dict]:
             }
         return True
 
+    # The packets of the neural models' training windows, in time order within each recording.
+    def packets_without_validation() -> Dict:
+        real = np.arange(ws)[None, :] < lengths[tr][:, None]
+        return {"X_train": Xw[tr][real], "rp_train": np.repeat(rp[tr], lengths[tr])}
+
     for name in args.models:
         # k-NN and the SVM have no randomness, so they run once.
         for seed in (args.seeds[:1] if name in {"knn", "svm"} else args.seeds):
@@ -203,6 +211,9 @@ def run(args) -> List[Dict]:
                 if not load(name, seed):
                     t0 = time.time()
                     record(name, seed, *classical_window_probs(name, seed, d, Xt, len_t, args), time.time() - t0)
+                if args.no_val_classical and not load(f"{name}_no_val", seed):
+                    t0 = time.time()
+                    record(f"{name}_no_val", seed, *classical_window_probs(name, seed, packets_without_validation(), Xt, len_t, args), time.time() - t0)
                 continue
             shuffled_test = shuffle_packets(Xt, len_t, seed) if args.order_test else None
             score = lambda m, X: predict_proba(m, X, get_device(args.cpu), 1024)
@@ -247,6 +258,7 @@ def run(args) -> List[Dict]:
 
     pairs = [(m, args.reference) for m in args.models if m != args.reference]
     pairs += [(f"{m}_{k}", m) for m in args.models if m in NEURAL and args.order_test for k in ("shuffled_test", "shuffled_both")]
+    pairs += [(f"{m}_no_val", b) for m in args.models if m in CLASSICAL and args.no_val_classical for b in (args.reference, m)]
     comparisons = []
     for a, b in pairs:
         if a in averaged and b in averaged:
@@ -293,6 +305,7 @@ def build_argparser() -> argparse.ArgumentParser:
     p.add_argument("--models", nargs="+", choices=CLASSICAL + NEURAL, default=["knn", "rf", "cnn", "tcn", "transformer", "svm"])
     p.add_argument("--seeds", nargs="+", type=int, default=[0, 1, 2, 3, 4])
     p.add_argument("--order-test", action="store_true", help="Also test and train the neural models on windows with shuffled packets")
+    p.add_argument("--no-val-classical", action="store_true", help="Also train the classical models without the neural models' validation packets")
     p.add_argument("--reference", choices=CLASSICAL + NEURAL, default="transformer", help="Model the others are compared with")
     p.add_argument("--window-size", type=int, default=10)
     p.add_argument("--val-ratio", type=float, default=0.1)

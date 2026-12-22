@@ -81,3 +81,24 @@ def test_order_test_detects_a_dataset_that_needs_order(tmp_path):
     for model in mb.NEURAL:
         assert acc[model] > 0.9
         assert acc[f"{model}_shuffled_test"] < 0.85 and acc[f"{model}_shuffled_both"] < 0.85
+
+
+# The signal changes in the last tenth of each training recording and stays changed in the test part. Only a
+# model that trains on those packets can recognise the test windows.
+def test_no_val_classical_leaves_out_the_validation_packets(tmp_path):
+    rng = np.random.default_rng(0)
+    pattern, late = rng.normal(size=(4, 90)), rng.normal(size=(4, 90))
+    n, rp = 200, np.repeat(np.arange(4), 200)
+    is_late = np.tile(np.arange(n) >= 180, 4)
+    X = np.where(is_late[:, None], late[rp], pattern[rp]) + rng.normal(0, 0.05, (4 * n, 90))
+    rp_t = np.repeat(np.arange(4), 50)
+    coords = np.array([[c, float(c), 0.0] for c in range(4)])
+    np.savez(tmp_path / "d.npz", X_train=X.astype(np.float32), X_test=(late[rp_t] + rng.normal(0, 0.05, (200, 90))).astype(np.float32),
+             y_train=coords[rp, 1:], y_test=coords[rp_t, 1:], rp_train=rp, rp_test=rp_t, rec_train=rp, rec_test=rp_t, rp_coords=coords, coord_unit="grid")
+    first = {r["model"]: r for r in mb.run(make_args(tmp_path, "--models", "knn", "svm"))}
+    assert set(first) == {"knn", "svm"}
+    # Adding the option to a finished benchmark keeps its results and adds the new ones.
+    rows = {r["model"]: r for r in mb.run(make_args(tmp_path, "--models", "knn", "svm", "--no-val-classical"))}
+    assert set(rows) == {"knn", "svm", "knn_no_val", "svm_no_val"}
+    assert rows["knn"]["accuracy"] == first["knn"]["accuracy"] == 1.0
+    assert rows["knn_no_val"]["accuracy"] < 1.0

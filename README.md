@@ -90,8 +90,7 @@ The tests build small synthetic datasets, so no download is needed. They cover d
 
 ## Limitations and next steps
 
-- Repeat the Qiang comparison with the classical models kept off the validation packets.
-- Hold out whole reference points on the Qiang data, to test whether models learn position or only recognise recordings.
+- Run two further tests on the Qiang data. The scripts exist; there are no results yet. One keeps the classical models off the validation packets (`src/matched_benchmark.py --no-val-classical`). The other holds out whole reference points, to test whether models learn position or only recognise recordings (`src/held_out_points.py`).
 - Confirm the Qiang grid spacing before quoting any Qiang error in metres.
 - The Qiang test split is the last 20 % of packets at each reference point, from the same session as training. Validate generalisation using capture/session-separated splits and unseen environments.
 - Pin dependency versions.
