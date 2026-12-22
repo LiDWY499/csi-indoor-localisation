@@ -76,6 +76,8 @@ def test_order_test_detects_a_dataset_that_needs_order(tmp_path):
     mb.run(make_args(tmp_path, "--models", *mb.NEURAL, "--seeds", "0", "--epochs", "15", "--order-test"))
     with open(tmp_path / "out" / "summary.csv", encoding="utf-8") as f:
         acc = {r["model"]: float(r["accuracy"]) for r in csv.DictReader(f)}
+    # Without packet order, points 2 and 3 cannot be separated, so about 0.75 is the most to expect. The
+    # limits leave room for small differences between machines.
     for model in mb.NEURAL:
-        assert acc[model] > 0.95
-        assert acc[f"{model}_shuffled_test"] < 0.9 and acc[f"{model}_shuffled_both"] < 0.9
+        assert acc[model] > 0.9
+        assert acc[f"{model}_shuffled_test"] < 0.85 and acc[f"{model}_shuffled_both"] < 0.85

@@ -20,7 +20,7 @@ GPS is unreliable indoors. Wi-Fi Channel State Information (CSI) captures signal
 
 ## Reported results
 
-These figures come from the submitted project report; they have not been independently reproduced in this portfolio package.
+These figures come from the submitted project report. Re-runs with the corrected scripts gave higher Qiang errors; see below.
 
 | Experiment | Model | Mean localisation error |
 | --- | --- | --- |
@@ -30,13 +30,15 @@ These figures come from the submitted project report; they have not been indepen
 
 **Units.** The submitted report gave the two Qiang figures in metres, but the Qiang coordinates are survey-grid indices (Lab up to 21 × 23, Meeting Room up to 16 × 11), not metres. The scripts now report these errors in grid units. The spacing between grid points is not stated in the dataset; until it is confirmed, the Qiang errors should not be read as metres. If the spacing is known, `deepfi_pipeline.py prepare --grid-spacing-m <spacing>` converts the coordinates to metres. Figshare coordinates come from transmitter distances in metres, so its errors are in metres.
 
-**Model selection.** The tuning script used for the report ranked Transformer configurations by test error, and validated on windows drawn at random from the same recordings as training. Choosing a configuration by its test error makes that test error optimistic, and a random validation split sits next to near-identical training windows, so it says little about which checkpoint or configuration generalises. The scripts now rank by validation results only and, by default, validate on the last part of each recording (see [experiment instructions](docs/EXPERIMENTS.md#model-selection-and-validation)). The reported Qiang figures have not yet been re-run under these rules.
+**Model selection.** The tuning script used for the report ranked Transformer configurations by test error, and validated on windows drawn at random from the same recordings as training. Choosing a configuration by its test error makes that test error optimistic, and a random validation split sits next to near-identical training windows, so it says little about which checkpoint or configuration generalises. The scripts now rank by validation results only and, by default, validate on the last part of each recording (see [experiment instructions](docs/EXPERIMENTS.md#model-selection-and-validation)).
+
+**Re-run on the Qiang data.** With the corrected scripts and five seeds, the same Transformer configuration gave mean errors of 0.238 grid units in the Lab and 0.139 in the Meeting Room, with 98.0 % and 97.2 % of windows classified correctly. It was not shown to be better than k-NN, SVM or Random Forest, and the SVM was ahead in the Meeting Room, although the classical models could also train on packets closer in time to the test set. Shuffling the packets in each window made no neural model worse, so none of them gained from packet order. Wrong answers were rarely near the true point. High accuracy here shows that a recording can be recognised, not that position has been learnt. See [the full results](docs/RESULTS.md#qiang-lab-and-meeting-room-matched-benchmark).
 
 **The key finding:** strong performance on matched train/test conditions did not establish robustness to a new transmitter direction. The Figshare transfer result shows essentially no transfer: with distances of 1–5 m, a uniform random guess has a mean error of 1.6 m and always answering 3 m has 1.2 m, against 1.686 m for the Transformer.
 
 **Correction: direction, not orientation.** The submitted report describes the Figshare experiment as a change of transmitter orientation. The dataset's readme and setup diagram show that 30° and −60° are the transmitter's direction (bearing) from the receiver. At each distance the transmitter therefore stood in two different places, 1.4 m apart at 1 m and 7.1 m apart at 5 m. The experiment tests distance estimation from an unseen direction. It does not test a device turned on the spot, and neither dataset used here can.
 
-**Follow-up experiments.** Re-run with the current scripts, source-only models on amplitude features again performed near chance at the unseen direction (20–31 % accuracy, 20 % for guessing). Aligning the two directions without labels did not fix this reliably. A few labelled windows from the new direction did, but only within the same recordings. Estimating the transmitter's angle from antenna phases failed, probably because the receiver's phases jump by 180° between recordings. Each test has only five independent recordings. See [the full results](docs/RESULTS.md).
+**Follow-up experiments.** Re-run with the current scripts, source-only models on amplitude features again performed near chance at the unseen direction (20–31 % accuracy, 20 % for guessing). Aligning the two directions without labels did not fix this reliably. A few labelled windows from the new direction did, but only within the same recordings. Estimating the transmitter's angle from antenna phases failed, probably because the receiver's phases jump by 180° between recordings. Each test has only five independent recordings. See [the full results](docs/RESULTS.md#figshare-unseen-transmitter-direction).
 
 This is reference-point classification followed by coordinate mapping, not evidence of centimetre-level continuous positioning in an unseen building. Correct classifications produce exactly zero coordinate error. Mixed-direction results and direction-transfer results answer different questions and should not be combined into one accuracy claim.
 
@@ -82,13 +84,14 @@ The tests build small synthetic datasets, so no download is needed. They cover d
 - `src/`: data preparation, baselines and neural model scripts. `csi_common.py` and `csi_training.py` hold the helpers the scripts share.
 - `tests/`: tests on synthetic data.
 - `docs/EXPERIMENTS.md`: experimental workflow and command lines.
-- `docs/RESULTS.md`: results of the direction-adaptation and angle-estimation experiments.
+- `docs/RESULTS.md`: results of the Qiang benchmark, direction-adaptation and angle-estimation experiments.
 - `docs/MODELS.md`: what each model does in the code, and the published work it builds on.
 - `requirements.txt`: original dependency list.
 
 ## Limitations and next steps
 
-- Run the matched benchmark (`src/matched_benchmark.py`) on the Qiang data: all models, block validation, several seeds and a packet-order test. The script exists; there are no results yet.
+- Repeat the Qiang comparison with the classical models kept off the validation packets.
+- Hold out whole reference points on the Qiang data, to test whether models learn position or only recognise recordings.
 - Confirm the Qiang grid spacing before quoting any Qiang error in metres.
 - The Qiang test split is the last 20 % of packets at each reference point, from the same session as training. Validate generalisation using capture/session-separated splits and unseen environments.
 - Pin dependency versions.

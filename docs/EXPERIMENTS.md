@@ -12,7 +12,7 @@ csi-indoor-localisation/
 ├── docs/
 │   ├── EXPERIMENTS.md
 │   ├── MODELS.md                     model descriptions and references
-│   └── RESULTS.md                    direction and angle results
+│   └── RESULTS.md                    benchmark, direction and angle results
 ├── src/
 │   ├── csi_common.py                 shared cleaning, scaling, windows, splits, metrics
 │   ├── csi_training.py               shared training and evaluation loop for the neural models
@@ -379,11 +379,11 @@ python src\matched_benchmark.py --processed runs\lab_prepared\processed_dataset.
 
 - Neural models and the Random Forest run with five seeds (`--seeds`). k-NN and the SVM have no randomness and run once.
 - All models score every test packet or window, and each window gives one reference point (highest score).
-- The SVM and the Random Forest train on at most 200 packets per reference point, spread evenly over the training packets. Raise `--svm-max-per-class` and `--rf-max-per-class` to use more, at a large cost in time. k-NN uses all training packets, and the neural models use 90 % of the training windows, with the rest for validation. State this when comparing them.
+- The SVM and the Random Forest train on at most 200 packets per reference point, spread evenly over the training packets. Raise `--svm-max-per-class` and `--rf-max-per-class` to use more, at a large cost in time. k-NN uses all training packets, and the neural models use 90 % of the training windows, with the rest for validation. State this when comparing them. The validation packets are the last of each recording and closest in time to the test packets, so training on them could favour the classical models.
 - In each window, k-NN and the Random Forest average packet probabilities. The SVM takes one vote per packet.
 - `--order-test` asks whether the neural models use packet order. `shuffled_test` gives the normal model windows with their packets shuffled. `shuffled_both` trains and tests on shuffled windows. If `shuffled_both` matches the normal model, packet order adds nothing useful on this dataset.
 - Finished runs are kept in `predictions/`. If the script is interrupted, run the same command again to continue.
 
 Outputs: `summary.md` (tables), `summary.csv`, `comparisons.csv` (differences from the Transformer, and from the unshuffled model), `runs.csv` (one row per seed) and `config.json` (settings, dataset size and guessing references).
 
-The 95 % intervals resample reference points, because windows from one point are nearly copies of each other. They describe this session only: the training and test packets come from the same recordings. `error when wrong` and `wrong answers at the nearest point` help explain why the two rooms differ.
+The 95 % intervals resample reference points, because windows from one point are nearly copies of each other. They describe this session only: the training and test packets come from the same recordings. `error when wrong` and `wrong answers at the nearest point` help explain why the two rooms differ. Results: [RESULTS.md](RESULTS.md#qiang-lab-and-meeting-room-matched-benchmark).

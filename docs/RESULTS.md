@@ -1,8 +1,130 @@
-# Results: unseen transmitter direction (Figshare)
+# Results
 
-Run on 22 December 2026 with commit `1fa63cc` and default settings on an NVIDIA RTX 4080. See [EXPERIMENTS.md](EXPERIMENTS.md) sections 14 and 15 for the commands and [MODELS.md](MODELS.md) for the methods. The Qiang experiments have not been re-run.
+- [Qiang Lab and Meeting Room: matched benchmark](#qiang-lab-and-meeting-room-matched-benchmark)
+- [Figshare: unseen transmitter direction](#figshare-unseen-transmitter-direction)
+
+# Qiang Lab and Meeting Room: matched benchmark
+
+Run on 22 December 2026 with commit `e5ec7f1` and default settings on an NVIDIA RTX 4080. See [EXPERIMENTS.md](EXPERIMENTS.md#16-matched-benchmark-qiang-lab-and-meeting-room) for the commands. Errors are in survey-grid units, not metres.
 
 ## Summary
+
+- All six models named the right reference point for 95–99 % of test windows, in the same recordings they were trained on.
+- The results do not show the Transformer to be better than the classical models. No comparison with k-NN, SVM or Random Forest favoured it with a 95 % interval excluding zero. In the Meeting Room, the SVM was ahead on both measures.
+- The Transformer was better than the TCN in both rooms, and better than the CNN in the Lab.
+- Packet order did not help any neural model.
+- Wrong answers were rarely near misses. On average they landed 71–95 % as far away as a random guess in the Meeting Room, and 90–106 % in the Lab.
+- The Transformer's errors were higher than in the submitted report: 0.238 against 0.109 in the Lab, and 0.139 against 0.040 in the Meeting Room.
+
+## Datasets
+
+| | Meeting Room | Lab |
+| --- | --- | --- |
+| Reference points (one recording each) | 176 | 317 |
+| Training / test packets | 211,200 / 52,800 | 380,400 / 95,100 |
+| Training / validation / test windows | 19,008 / 2,112 / 5,280 | 34,236 / 3,804 / 9,510 |
+| Accuracy of guessing | 0.0057 | 0.0032 |
+| Mean error of a random guess | 7.08 | 11.58 |
+| Mean error of the best constant answer | 5.22 | 8.48 |
+
+## Accuracy and error
+
+Intervals are 95 % and resample reference points. Results are averaged over five seeds, except k-NN and the SVM, which have no randomness.
+
+### Meeting Room
+
+| Model | Accuracy | Mean error | Mean error when wrong | Wrong answers at the nearest point |
+| --- | --- | --- | --- | --- |
+| SVM | 0.9869 [0.9765, 0.9956] | 0.0665 [0.0180, 0.1323] | 5.09 | 0 % |
+| Random Forest | 0.9847 [0.9708, 0.9955] | 0.0837 [0.0183, 0.1729] | 5.47 | 1 % |
+| Transformer | 0.9724 [0.9546, 0.9876] | 0.1393 [0.0578, 0.2401] | 5.05 | 3 % |
+| CNN | 0.9722 [0.9549, 0.9863] | 0.1876 [0.0914, 0.3059] | 6.76 | 0 % |
+| k-NN | 0.9720 [0.9545, 0.9867] | 0.1697 [0.0751, 0.2864] | 6.05 | 0 % |
+| TCN | 0.9569 [0.9330, 0.9769] | 0.2261 [0.1156, 0.3644] | 5.25 | 5 % |
+
+### Lab
+
+| Model | Accuracy | Mean error | Mean error when wrong | Wrong answers at the nearest point |
+| --- | --- | --- | --- | --- |
+| Random Forest | 0.9859 [0.9760, 0.9940] | 0.1668 [0.0676, 0.2956] | 11.80 | 0 % |
+| SVM | 0.9828 [0.9716, 0.9921] | 0.1808 [0.0875, 0.2929] | 10.48 | 0 % |
+| Transformer | 0.9801 [0.9686, 0.9896] | 0.2375 [0.1223, 0.3787] | 11.97 | 0 % |
+| k-NN | 0.9780 [0.9658, 0.9883] | 0.2689 [0.1509, 0.4091] | 12.24 | 1 % |
+| TCN | 0.9574 [0.9407, 0.9712] | 0.5044 [0.3347, 0.6979] | 11.84 | 1 % |
+| CNN | 0.9545 [0.9369, 0.9693] | 0.4994 [0.3294, 0.7010] | 10.97 | 1 % |
+
+### Difference from the Transformer
+
+Positive accuracy and negative error mean better than the Transformer. Bold intervals exclude zero. The intervals are not adjusted for the number of comparisons.
+
+| Model | Meeting Room, accuracy | Meeting Room, mean error | Lab, accuracy | Lab, mean error |
+| --- | --- | --- | --- | --- |
+| k-NN | −0.0005 [−0.0130, +0.0115] | +0.0304 [−0.0441, +0.1151] | −0.0021 [−0.0102, +0.0058] | +0.0314 [−0.0683, +0.1303] |
+| Random Forest | **+0.0123 [+0.0005, +0.0261]** | −0.0555 [−0.1429, +0.0238] | +0.0057 [−0.0022, +0.0137] | −0.0707 [−0.1876, +0.0442] |
+| SVM | **+0.0145 [+0.0024, +0.0281]** | **−0.0728 [−0.1461, −0.0082]** | +0.0026 [−0.0051, +0.0103] | −0.0568 [−0.1455, +0.0315] |
+| CNN | −0.0002 [−0.0130, +0.0118] | +0.0483 [−0.0303, +0.1363] | **−0.0257 [−0.0377, −0.0146]** | **+0.2618 [+0.1240, +0.4076]** |
+| TCN | **−0.0155 [−0.0247, −0.0081]** | **+0.0868 [+0.0431, +0.1415]** | **−0.0227 [−0.0322, −0.0144]** | **+0.2668 [+0.1624, +0.3823]** |
+
+The training data differs between the two groups, in both directions:
+
+- The SVM and Random Forest used at most 200 packets per point. k-NN used all 1,200, and the neural models used 1,080.
+- The neural models set aside the last 10 % of training packets for validation. The classical models trained on them. These packets are the closest in time to the test packets, so this could favour the classical models. The comparison should be repeated without them before calling the SVM better.
+
+An interval that includes zero does not show that two models are equal.
+
+## Packet order
+
+Each model was compared with the same model trained and tested on windows whose packets were shuffled. A useful packet order would make the shuffled version worse.
+
+| Model | Meeting Room, accuracy | Meeting Room, mean error | Lab, accuracy | Lab, mean error |
+| --- | --- | --- | --- | --- |
+| CNN | −0.0045 [−0.0116, +0.0011] | +0.0091 [−0.0379, +0.0605] | −0.0019 [−0.0060, +0.0020] | +0.0240 [−0.0278, +0.0775] |
+| TCN | −0.0005 [−0.0071, +0.0062] | +0.0074 [−0.0275, +0.0437] | +0.0042 [+0.0002, +0.0082] | −0.0584 [−0.1125, −0.0057] |
+| Transformer | −0.0001 [−0.0021, +0.0017] | +0.0004 [−0.0113, +0.0138] | +0.0004 [−0.0008, +0.0017] | −0.0075 [−0.0272, +0.0097] |
+
+It never did. In the Lab the shuffled TCN was slightly better, by a margin small enough to be chance across this many comparisons. Shuffling only the test windows also changed nothing. The advantage of the Transformer over the CNN and TCN therefore does not come from modelling time. This covers windows of 10 packets from a fixed position, not longer windows or a moving device.
+
+## Why the two rooms differ
+
+Mean error is the share of wrong answers times how far away they land.
+
+| | Meeting Room | Lab | Lab ÷ Meeting Room |
+| --- | --- | --- | --- |
+| Transformer, wrong answers | 2.8 % | 2.0 % | 0.7 |
+| Transformer, mean error when wrong | 5.05 | 11.97 | 2.4 |
+| Mean error of a random guess | 7.08 | 11.58 | 1.6 |
+
+The Transformer was wrong less often in the Lab, but its wrong answers landed farther away. Most models had a similar or lower share of wrong answers in the Lab; the CNN and SVM had a higher one. The larger grid accounts for much of the gap in mean error. The Lab was not simply harder, and the two rooms' grids may also have different spacing.
+
+## What the wrong answers suggest
+
+If models had learnt how the signal changes across the room, mistakes should tend to fall on neighbouring points. At most 5 % did, where random wrong answers would give about 2 % in the Meeting Room and 1 % in the Lab.
+
+So these scores show that a model can recognise a recording it has seen part of. They do not show that it has learnt where that recording was made. There are two possible reasons, and one recording per point cannot separate them:
+
+- Wi-Fi signals change over a few centimetres, so neighbouring points may share little.
+- Each recording may carry its own marks, such as receiver gain, that have nothing to do with position.
+
+## Comparison with the submitted report
+
+| Room | Report | Re-run, mean of 5 seeds | Range over seeds |
+| --- | --- | --- | --- |
+| Lab | 0.109 | 0.238 | 0.171–0.282 |
+| Meeting Room | 0.040 | 0.139 | 0.074–0.221 |
+
+Both reported figures are lower than every seed of the re-run. Several things changed: the report chose its configuration by test error and validated on random windows, and data preparation has since been corrected. This run does not show how much each contributed. The re-run uses the report's chosen configuration, so any advantage from choosing it on the test data remains.
+
+## What would settle it
+
+- Repeat the classical models without the validation packets.
+- Hold out whole reference points and measure how close the predictions land. This needs no new data and tests directly whether the models learn position.
+- Record every point again on another day and test on that session.
+
+# Figshare: unseen transmitter direction
+
+Run on 22 December 2026 with commit `1fa63cc` and default settings on an NVIDIA RTX 4080. See [EXPERIMENTS.md](EXPERIMENTS.md) sections 14 and 15 for the commands and [MODELS.md](MODELS.md) for the methods.
+
+## Direction summary
 
 - With amplitude features, as in the submitted report, models trained at one transmitter direction did not estimate distance usefully at another. Source-only accuracy was 20–31 %, against 20 % for guessing.
 - Aligning the two directions without labels did not fix this reliably.
@@ -95,6 +217,6 @@ Two cautions:
 
 The jumps also affect the distance results that use antenna phase. A jump marks a recording, not a distance, so it can make recordings easier to tell apart in the few-shot and oracle tests, and matching jumps can help or hurt transfer by chance.
 
-## What would settle it
+## What would settle the direction question
 
 New recordings, rather than more models on these ten: several separate sessions for each distance and direction, more than two directions, and a phase calibration after each receiver restart. Whole sessions should be held out for testing.
