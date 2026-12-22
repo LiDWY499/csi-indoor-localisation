@@ -4,7 +4,7 @@ None of the models is a new architecture. Each is a standard model family, writt
 
 ## Input
 
-Each packet gives 90 amplitude values: 3 receive antennas × 30 subcarriers, as reported by the Intel 5300 CSI tool [1]. Features are ordered antenna by antenna (features 0–29 are antenna 1's subcarriers). Phase is not used. Features are min-max scaled with statistics from the training split only.
+Each packet gives 90 amplitude values: 3 receive antennas × 30 subcarriers, as reported by the Intel 5300 CSI tool [1]. Features are ordered antenna by antenna (features 0–29 are antenna 1's subcarriers). Phase is not used by default; the Figshare prepare step can add phase differences (`--features`). Features are min-max scaled with statistics from the training split only.
 
 A window is 10 consecutive packets (`--window-size`) from one recording at one reference point. The models output a probability for each reference point. The predicted location is the coordinate of the most probable reference point (`--aggregation argmax`), or a probability-weighted average of reference-point coordinates (`weighted`).
 
@@ -72,11 +72,11 @@ The final configuration in the report ("Focus C") is `d_model` 128, 4 heads, 2 l
 
 Cross-entropy, AdamW [18] (learning rate 10⁻³, weight decay 10⁻⁴), cosine schedule [19], 30 epochs. The checkpoint with the best validation accuracy is kept; see [model selection and validation](EXPERIMENTS.md#model-selection-and-validation).
 
-## Orientation adaptation (`orientation_adaptation.py`)
+## Direction adaptation (`direction_adaptation.py`)
 
-The methods compared in the orientation-adaptation experiment ([instructions](EXPERIMENTS.md#14-orientation-adaptation-experiment)):
+The methods compared in the direction-adaptation experiment ([instructions](EXPERIMENTS.md#14-direction-adaptation-experiment)):
 
-| Method | What it uses from the target orientation | Source |
+| Method | What it uses from the target direction | Source |
 | --- | --- | --- |
 | `source_only` | nothing | – |
 | `standardise` | unlabelled pool: per-feature mean and standard deviation | – |
@@ -85,6 +85,12 @@ The methods compared in the orientation-adaptation experiment ([instructions](EX
 | `dann` | unlabelled pool, through a domain classifier behind gradient reversal | DANN [22] |
 | `fewshot_k<k>` | k labelled windows per class, the earliest in each recording | fine-tuning |
 | `oracle` | the whole labelled pool; an upper reference, not an adaptation method | – |
+
+## Angle estimation (`angle_estimation.py`)
+
+Classical beam scanning rather than a trained model ([instructions](EXPERIMENTS.md#15-transmitter-angle-estimation)). For each window the 3 × 3 correlation between antennas is averaged over packets and subcarriers, and the estimate is the angle whose expected antenna phases match it best. Before that, a constant phase per antenna, measured at the calibration direction, is removed.
+
+SpotFi [23] also estimates angles with three-antenna Intel 5300 receivers, but it separates reflections by estimating angle and time of flight together. This script does not, so strong reflections will bias its estimates.
 
 ## References
 
@@ -110,3 +116,4 @@ The methods compared in the orientation-adaptation experiment ([instructions](EX
 20. B. Sun, J. Feng and K. Saenko, "Return of frustratingly easy domain adaptation," *AAAI*, 2016.
 21. Y. Li, N. Wang, J. Shi, X. Hou and J. Liu, "Adaptive batch normalization for practical domain adaptation," *Pattern Recognition*, 80, 2018.
 22. Y. Ganin et al., "Domain-adversarial training of neural networks," *Journal of Machine Learning Research*, 17(59), 2016.
+23. M. Kotaru, K. Joshi, D. Bharadia and S. Katti, "SpotFi: decimeter level localization using WiFi," *ACM SIGCOMM*, 2015.

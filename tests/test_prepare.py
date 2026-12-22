@@ -72,7 +72,7 @@ def test_figshare_modes_produce_finite_scaled_data(tmp_path, mode):
     assert len(b["rec_train"]) == len(b["X_train"]) and len(b["rec_test"]) == len(b["X_test"])
 
 
-def test_cross_orientation_split_keeps_angles_apart(tmp_path):
+def test_cross_direction_split_keeps_angles_apart(tmp_path):
     conds = _conditions(tmp_path)
     b = fig.build_processed(conds, "train30-testminus60", train_ratio=0.8)
     angle_of_rec = {i: c.angle_deg for i, c in enumerate(conds)}

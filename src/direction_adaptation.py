@@ -1,9 +1,11 @@
 from __future__ import annotations
 
-# Orientation-adaptation experiment on the Figshare cross-orientation splits.
+# Direction-adaptation experiment on the Figshare cross-direction splits: can a model that estimates
+# transmitter distance from one direction (bearing from the receiver) work at another direction?
+# The transmitter stands somewhere else in the target data; it is not the same spot with a turned device.
 #
 # Input: processed_dataset.npz from figshare_intel5300_prepare.py in mode train30-testminus60 or
-# trainminus60-test30. The training split is the source orientation, the test split the target.
+# trainminus60-test30. The training split is the source direction, the test split the target.
 #
 # Each target recording is cut in time: the first --adapt-fraction is the adaptation pool and the
 # rest is the evaluation part. Every method is scored on the same evaluation part, which no method
@@ -72,7 +74,7 @@ def align_identity(Xs, Xp, Xe):
     return Xs, Xp, Xe
 
 
-# Standardise each orientation with its own statistics (source from source, target from the unlabelled pool).
+# Standardise each direction with its own statistics (source from source, target from the unlabelled pool).
 def align_standardise(Xs, Xp, Xe):
     mu_s, sd_s = _moments(Xs)
     mu_t, sd_t = _moments(Xp)
@@ -324,11 +326,13 @@ def score(probs: np.ndarray, w: Windows, classes: List[int], rp_coords: Dict, un
     }
 
 
-# Expected scores of a guess drawn uniformly from the classes.
+# Scores that need no CSI: a guess drawn uniformly from the classes, and always answering the one class
+# with the lowest mean error (3 m for distances 1-5 m).
 def chance_level(w: Windows, classes: List[int], rp_coords: Dict) -> Dict:
     coords = np.stack([rp_coords[c] for c in classes])
     dists = np.linalg.norm(w.xy[:, None, :] - coords[None, :, :], axis=2)
-    return {"accuracy": 1.0 / len(classes), "mean_error": float(dists.mean(axis=1).mean())}
+    return {"accuracy": 1.0 / len(classes), "mean_error": float(dists.mean(axis=1).mean()),
+            "constant_mean_error": float(dists.mean(axis=0).min())}
 
 
 # ---------------------------------------------------------------- experiment
@@ -337,7 +341,7 @@ def run(args) -> List[Dict]:
     d = load_processed(Path(args.processed))
     classes = sorted(int(r) for r in np.unique(d["rp_train"]))
     if set(np.unique(d["rp_test"]).tolist()) - set(classes):
-        raise ValueError("The test split has classes the training split lacks; use a cross-orientation mode.")
+        raise ValueError("The test split has classes the training split lacks; use a cross-direction mode.")
     rp_to_class = {r: i for i, r in enumerate(classes)}
     args._num_classes = len(classes)
     unit, rp_coords = d["coord_unit"], d["rp_coords"]
@@ -353,13 +357,13 @@ def run(args) -> List[Dict]:
     chance = chance_level(eval_windows, classes, rp_coords)
     save_json(out_dir / "config.json", {
         **{k: v for k, v in vars(args).items() if not k.startswith("_") and k != "func"},
-        "coord_unit": unit, "classes": classes,
+        "coord_unit": unit, "classes": classes, "features": d["features"], "num_features": int(source.X.shape[1]),
         "packets": {"source": len(source.X), "target_pool": len(pool.X), "target_eval": len(held.X)},
         "eval_windows": len(eval_windows.y), "chance": chance,
     })
     print(f"Source packets {len(source.X)} | target pool {len(pool.X)} | target evaluation {len(held.X)} "
           f"({len(eval_windows.y)} windows) | classes {len(classes)} | chance accuracy {chance['accuracy']:.3f}, "
-          f"chance mean error {chance['mean_error']:.3f} {unit}")
+          f"chance mean error {chance['mean_error']:.3f} {unit}, best constant answer {chance['constant_mean_error']:.3f} {unit}")
 
     device = get_device(args.cpu)
     rows: List[Dict] = []
@@ -391,7 +395,7 @@ def run(args) -> List[Dict]:
         if methods & {"source_only", "adabn", "fewshot"}:
             src_w, pool_w, eval_w, _ = aligned("identity")
             set_seed(seed)
-            src_model = train_supervised(make_model(args.model, 90, len(classes), ws), src_w, s)
+            src_model = train_supervised(make_model(args.model, source.X.shape[1], len(classes), ws), src_w, s)
             if "source_only" in methods:
                 record("source_only", seed, predict(src_model, eval_w), eval_w)
             if "adabn" in methods:
@@ -410,20 +414,20 @@ def run(args) -> List[Dict]:
             if kind in methods:
                 src_w, _, eval_w, _ = aligned(kind)
                 set_seed(seed)
-                m = train_supervised(make_model(args.model, 90, len(classes), ws), src_w, s)
+                m = train_supervised(make_model(args.model, source.X.shape[1], len(classes), ws), src_w, s)
                 record(kind, seed, predict(m, eval_w), eval_w)
 
         if "dann" in methods:
             src_w, pool_w, eval_w, _ = aligned("identity")
             set_seed(seed)
-            m = train_dann(make_model(args.model, 90, len(classes), ws), src_w, pool_w, s)
+            m = train_dann(make_model(args.model, source.X.shape[1], len(classes), ws), src_w, pool_w, s)
             record("dann", seed, predict(m, eval_w), eval_w)
 
         if "oracle" in methods:
-            # Standardised with the pool's own statistics, as a model trained only on that orientation would be.
+            # Standardised with the pool's own statistics, as a model trained only on that direction would be.
             _, pool_w, eval_w, _ = aligned("standardise")
             set_seed(seed)
-            m = train_supervised(make_model(args.model, 90, len(classes), ws), pool_w, s)
+            m = train_supervised(make_model(args.model, source.X.shape[1], len(classes), ws), pool_w, s)
             record("oracle", seed, predict(m, eval_w), eval_w)
 
     # k-NN is deterministic, so it runs once.
@@ -479,12 +483,13 @@ def write_markdown(path: Path, summary: List[Dict], chance: Dict, unit: str, arg
             f"{r['mean_error_mean']:.3f} ± {r['mean_error_std']:.3f} |"
         )
     lines.append(f"| chance (uniform guess) | – | {chance['accuracy']:.3f} | {chance['mean_error']:.3f} |")
+    lines.append(f"| best constant answer | – | – | {chance['constant_mean_error']:.3f} |")
     lines += ["", "± is the standard deviation across seeds. k-NN rows are deterministic and run once."]
     path.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
 def build_argparser() -> argparse.ArgumentParser:
-    p = argparse.ArgumentParser(description="Orientation-adaptation experiment on a Figshare cross-orientation split")
+    p = argparse.ArgumentParser(description="Direction-adaptation experiment on a Figshare cross-direction split")
     p.add_argument("--processed", required=True, help="processed_dataset.npz from a train30-testminus60 or trainminus60-test30 prepare")
     p.add_argument("--out-dir", required=True)
     p.add_argument("--model", choices=["cnn", "tcn", "transformer"], default="tcn")

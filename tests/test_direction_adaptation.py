@@ -6,10 +6,10 @@ import pytest
 
 pytest.importorskip("torch")
 
-import orientation_adaptation as oa  # noqa: E402
+import direction_adaptation as da  # noqa: E402
 
 
-# Synthetic cross-orientation data: 3 distances; the target orientation is the source fingerprint
+# Synthetic cross-direction data: 3 distances; the target direction is the source fingerprint
 # under a per-feature scale and offset shared by all classes, so standardising each domain undoes it.
 def write_shifted(path, n=200, seed=0):
     rng = np.random.default_rng(seed)
@@ -34,17 +34,17 @@ def write_shifted(path, n=200, seed=0):
 
 def test_target_split_keeps_the_pool_before_the_evaluation_part():
     rec = np.repeat([4, 7], 10)
-    pool, held = oa.split_target(rec, 0.3)
+    pool, held = da.split_target(rec, 0.3)
     assert pool.tolist() == [0, 1, 2, 10, 11, 12]
     assert held.tolist() == list(range(3, 10)) + list(range(13, 20))
     with pytest.raises(ValueError):
-        oa.split_target(rec, 1.0)
+        da.split_target(rec, 1.0)
 
 
 def test_standardise_uses_pool_statistics_for_evaluation():
     rng = np.random.default_rng(0)
     Xs, Xp = rng.normal(5, 2, (500, 4)), rng.normal(-3, 0.5, (500, 4))
-    _, Xp2, Xe2 = oa.align_standardise(Xs, Xp, Xp[:10])
+    _, Xp2, Xe2 = da.align_standardise(Xs, Xp, Xp[:10])
     np.testing.assert_allclose(Xp2.mean(0), 0, atol=1e-9)
     np.testing.assert_allclose(Xe2, Xp2[:10])
 
@@ -53,32 +53,33 @@ def test_coral_matches_source_covariance_to_target():
     rng = np.random.default_rng(1)
     Xs = rng.normal(size=(4000, 3)) @ np.array([[2, 0, 0], [1, 1, 0], [0, 0, 0.5]])
     Xp = rng.normal(size=(4000, 3)) @ np.array([[1, 0.5, 0], [0, 2, 0], [0, 0, 1]])
-    Xs2, Xp2, _ = oa.align_coral(Xs, Xp, Xp, eps=1e-6)
+    Xs2, Xp2, _ = da.align_coral(Xs, Xp, Xp, eps=1e-6)
     np.testing.assert_allclose(np.cov(Xs2, rowvar=False), np.cov(Xp2, rowvar=False), atol=0.05)
 
 
 def test_first_k_per_class_takes_the_earliest_windows():
-    w = oa.Windows(np.zeros((6, 2, 1)), np.array([0, 1, 0, 1, 0, 1]), np.zeros((6, 2)), np.zeros(6), np.ones(6))
-    assert sorted(oa.first_k_per_class(w, 2).tolist()) == [0, 1, 2, 3]
+    w = da.Windows(np.zeros((6, 2, 1)), np.array([0, 1, 0, 1, 0, 1]), np.zeros((6, 2)), np.zeros(6), np.ones(6))
+    assert sorted(da.first_k_per_class(w, 2).tolist()) == [0, 1, 2, 3]
 
 
 def test_chance_level():
-    w = oa.Windows(np.zeros((3, 1, 1)), np.array([0, 1, 2]), np.array([[1.0, 0], [2.0, 0], [3.0, 0]]), np.zeros(3), np.ones(3))
+    w = da.Windows(np.zeros((3, 1, 1)), np.array([0, 1, 2]), np.array([[1.0, 0], [2.0, 0], [3.0, 0]]), np.zeros(3), np.ones(3))
     coords = {0: np.array([1.0, 0]), 1: np.array([2.0, 0]), 2: np.array([3.0, 0])}
-    ch = oa.chance_level(w, [0, 1, 2], coords)
+    ch = da.chance_level(w, [0, 1, 2], coords)
     assert ch["accuracy"] == pytest.approx(1 / 3)
     assert ch["mean_error"] == pytest.approx((1 + 2 / 3 + 1) / 3)
+    assert ch["constant_mean_error"] == pytest.approx(2 / 3)      # always 2 m
 
 
 @pytest.mark.parametrize("model", ["cnn", "tcn", "transformer"])
 def test_every_method_runs_and_writes_results(tmp_path, model):
     processed = write_shifted(tmp_path / "p.npz")
-    args = oa.build_argparser().parse_args([
+    args = da.build_argparser().parse_args([
         "--processed", str(processed), "--out-dir", str(tmp_path / "out"), "--model", model,
         "--seeds", "0", "1", "--epochs", "2", "--batch-size", "32", "--shots", "2",
         "--finetune-epochs", "2", "--window-size", "5", "--with-knn", "--cpu",
     ])
-    rows = oa.run(args)
+    rows = da.run(args)
     methods = {r["method"] for r in rows}
     expected = {"source_only", "standardise", "coral", "dann", "fewshot_k2", "oracle",
                 "knn_source_only", "knn_standardise", "knn_coral", "knn_oracle"}
@@ -94,24 +95,24 @@ def test_every_method_runs_and_writes_results(tmp_path, model):
     assert '"eval_windows": 60' in cfg
 
 
-def test_standardising_each_orientation_undoes_an_affine_shift(tmp_path):
+def test_standardising_each_direction_undoes_an_affine_shift(tmp_path):
     processed = write_shifted(tmp_path / "p.npz")
-    args = oa.build_argparser().parse_args([
+    args = da.build_argparser().parse_args([
         "--processed", str(processed), "--out-dir", str(tmp_path / "out"), "--methods", "standardise",
         "--seeds", "0", "--epochs", "1", "--window-size", "5", "--with-knn", "--cpu",
     ])
-    acc = {r["method"]: r["accuracy"] for r in oa.run(args)}
+    acc = {r["method"]: r["accuracy"] for r in da.run(args)}
     assert acc["knn_standardise"] == pytest.approx(1.0)
     assert acc["knn_oracle"] == pytest.approx(1.0)
     assert acc["knn_source_only"] < 0.9
 
 
-def test_mixed_orientation_files_are_refused(tmp_path):
+def test_mixed_direction_files_are_refused(tmp_path):
     path = write_shifted(tmp_path / "p.npz")
     d = dict(np.load(path))
     d["rp_test"] = d["rp_test"] + 5
     d["rp_coords"] = np.concatenate([d["rp_coords"], d["rp_coords"] + [5, 0, 0]])
     np.savez(path, **d)
     args = argparse.Namespace(processed=str(path), out_dir=str(tmp_path / "o"))
-    with pytest.raises(ValueError, match="cross-orientation"):
-        oa.run(args)
+    with pytest.raises(ValueError, match="cross-direction"):
+        da.run(args)

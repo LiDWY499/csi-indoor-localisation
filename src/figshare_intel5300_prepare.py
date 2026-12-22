@@ -3,14 +3,15 @@
 
 from __future__ import annotations
 
-# Prepares the Figshare Intel 5300 orientation dataset.
+# Prepares the Figshare Intel 5300 device-to-device dataset. The transmitter stood at two directions
+# (bearings) from the receiver, 30 and -60 degrees from the antenna array's broadside, at 1-5 m.
 import argparse
 import csv
 import math
 import re
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Dict, List, Tuple, Optional
+from typing import Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
 
@@ -27,6 +28,7 @@ except Exception:
     h5py = None
 
 
+FEATURE_KINDS = ["amplitude", "antenna-phase", "subcarrier-phase"]
 FILENAME_RE = re.compile(r"loc_(30deg|minus60deg)_(\d+)m\.mat$", re.IGNORECASE)
 
 
@@ -83,24 +85,55 @@ def load_mat_array(path: Path, max_packets: Optional[int] = None) -> np.ndarray:
     raise ValueError(f"Could not find 'csi_complex_data' in {path}; keys={keys}")
 
 
-def amplitude_90_from_csi(arr: np.ndarray) -> np.ndarray:
-    amp = np.abs(np.asarray(arr)).astype(np.float32)
+# Reorder to packets x 3 antennas x 30 subcarriers.
+def canonical_csi(arr: np.ndarray) -> np.ndarray:
+    arr = np.asarray(arr)
 
-    if amp.ndim != 3:
-        raise ValueError(f"Expected 3D CSI matrix, got shape {amp.shape}")
+    if arr.ndim != 3:
+        raise ValueError(f"Expected 3D CSI matrix, got shape {arr.shape}")
 
-    if amp.shape[:2] == (3, 30):
-        return np.transpose(amp, (2, 0, 1)).reshape(amp.shape[2], 90)
-    if amp.shape[:2] == (30, 3):
-        return np.transpose(amp, (2, 1, 0)).reshape(amp.shape[2], 90)
-    if amp.shape[1:] == (3, 30):
-        return amp.reshape(amp.shape[0], 90)
-    if amp.shape[1:] == (30, 3):
-        return np.transpose(amp, (0, 2, 1)).reshape(amp.shape[0], 90)
-    raise ValueError(f"Unsupported CSI shape {amp.shape}; expected 3x30xN or equivalent.")
+    if arr.shape[:2] == (3, 30):
+        return np.transpose(arr, (2, 0, 1))
+    if arr.shape[:2] == (30, 3):
+        return np.transpose(arr, (2, 1, 0))
+    if arr.shape[1:] == (3, 30):
+        return arr
+    if arr.shape[1:] == (30, 3):
+        return np.transpose(arr, (0, 2, 1))
+    raise ValueError(f"Unsupported CSI shape {arr.shape}; expected 3x30xN or equivalent.")
 
 
-def load_conditions(data_dir: Path, max_packets_per_condition: Optional[int] = None) -> List[Condition]:
+# Phase is only used as differences, given as cosine and sine so that -180 and 180 degrees match.
+def _cos_sin(product: np.ndarray) -> np.ndarray:
+    phase = np.angle(product).reshape(len(product), -1)
+    return np.concatenate([np.cos(phase), np.sin(phase)], axis=1).astype(np.float32)
+
+
+#   amplitude         90 values
+#   antenna-phase     120 values: neighbouring antennas, same subcarrier. The random phase and timing
+#                     error of each packet are shared by the antennas, so they cancel. Depends on the
+#                     transmitter's direction.
+#   subcarrier-phase  174 values: neighbouring subcarriers, same antenna. The random phase cancels;
+#                     a packet's timing error does not.
+def csi_features(H: np.ndarray, kinds: Sequence[str]) -> np.ndarray:
+    if set(kinds) - {"amplitude"} and not np.iscomplexobj(H):
+        raise ValueError("Phase features need complex CSI, but this file holds real values.")
+    parts = []
+    for kind in kinds:
+        if kind == "amplitude":
+            parts.append(np.abs(H).astype(np.float32).reshape(len(H), -1))
+        elif kind == "antenna-phase":
+            parts.append(_cos_sin(H[:, 1:] * np.conj(H[:, :-1])))
+        elif kind == "subcarrier-phase":
+            parts.append(_cos_sin(H[:, :, 1:] * np.conj(H[:, :, :-1])))
+        else:
+            raise ValueError(f"Unknown feature kind: {kind}")
+    return np.concatenate(parts, axis=1)
+
+
+def load_conditions(
+    data_dir: Path, max_packets_per_condition: Optional[int] = None, features: Sequence[str] = ("amplitude",),
+) -> List[Condition]:
     mats = sorted(data_dir.rglob("*.mat"))
     matched = []
     for p in mats:
@@ -115,10 +148,8 @@ def load_conditions(data_dir: Path, max_packets_per_condition: Optional[int] = N
     conditions: List[Condition] = []
     for p in matched:
         angle_label, angle_deg, distance_m = parse_file_metadata(p)
-        raw = load_mat_array(p, max_packets_per_condition)
-        X = amplitude_90_from_csi(raw)
-        if max_packets_per_condition is not None and len(X) > max_packets_per_condition:
-            X = X[:max_packets_per_condition]
+        H = canonical_csi(load_mat_array(p, max_packets_per_condition))[:max_packets_per_condition]
+        X = csi_features(H, features)
         conditions.append(Condition(str(p), angle_label, angle_deg, distance_m, X))
         print(f"Loaded {p.name}: angle={angle_deg:g}, distance={distance_m:g}m, packets={len(X)}, shape={X.shape}")
 
@@ -232,6 +263,7 @@ def save_processed(bundle: Dict[str, np.ndarray], out_dir: Path, args: argparse.
         rec_test=bundle["rec_test"],
         rp_coords=bundle["rp_coords"],
         coord_unit=UNIT_METRES,
+        features=np.asarray(args.features),
     )
 
     meta = {
@@ -246,7 +278,8 @@ def save_processed(bundle: Dict[str, np.ndarray], out_dir: Path, args: argparse.
             {"file": c.file, "angle_deg": c.angle_deg, "distance_m": c.distance_m, "packets": int(len(c.X))}
             for c in conditions
         ],
-        "feature_shape": "N x 90 amplitude features from abs(3 x 30 x packets)",
+        "features": args.features,
+        "num_features": int(bundle["X_train"].shape[1]),
         "normalisation": "feature-wise min-max fitted on training split only",
         "norm_min": bundle["norm_stats"]["min"].tolist(),
         "norm_scale": bundle["norm_stats"]["scale"].tolist(),
@@ -293,10 +326,14 @@ def main() -> None:
     )
     p.add_argument("--train-ratio", type=float, default=0.8, help="Within-condition train ratio for mixed modes")
     p.add_argument("--max-packets-per-condition", type=int, default=None, help="Optional cap for quick experiments")
+    p.add_argument("--features", nargs="+", choices=FEATURE_KINDS, default=["amplitude"],
+                   help="CSI features per packet. The phase kinds are differences between antennas or subcarriers")
     p.add_argument("--export-raw-root", default=None, help="Optional folder to export x_*_y_* .npy layout")
     args = p.parse_args()
+    if args.export_raw_root and args.features != ["amplitude"]:
+        p.error("--export-raw-root writes amplitudes, so use it with --features amplitude only")
 
-    conditions = load_conditions(Path(args.data_dir), max_packets_per_condition=args.max_packets_per_condition)
+    conditions = load_conditions(Path(args.data_dir), args.max_packets_per_condition, args.features)
     if args.export_raw_root:
         export_raw_layout(conditions, Path(args.export_raw_root), max_packets_per_condition=args.max_packets_per_condition)
     bundle = build_processed(conditions, args.mode, args.train_ratio)

@@ -1,6 +1,6 @@
 # Wi-Fi CSI Indoor Localisation
 
-Comparing classical machine learning and deep learning for indoor positioning—and testing what happens when transmitter orientation changes.
+Comparing classical machine learning and deep learning for indoor positioning—and testing what happens when the transmitter is in a direction the model has not seen.
 
 Final-year BSc Computer Science and Artificial Intelligence project at Queen Mary University of London, by Derek Li (2026).
 
@@ -14,8 +14,9 @@ GPS is unreliable indoors. Wi-Fi Channel State Information (CSI) captures signal
 - Packet-window classification with k-nearest neighbours, SVM and Random Forest baselines.
 - DeepFi-style, CNN, TCN and Transformer implementations using PyTorch.
 - Evaluation using localisation error and threshold-based metrics.
-- A separate orientation-transfer experiment to probe distribution shift.
-- An orientation-adaptation experiment comparing source-only training with feature standardisation, CORAL, AdaBN, domain-adversarial training (DANN) and few-shot fine-tuning on the same held-out target data.
+- A separate direction-transfer experiment to probe distribution shift.
+- A direction-adaptation experiment comparing source-only training with feature standardisation, CORAL, AdaBN, domain-adversarial training (DANN) and few-shot fine-tuning on the same held-out target data.
+- Transmitter-angle estimation from antenna phase differences, calibrated at one direction and tested at the other.
 
 ## Reported results
 
@@ -31,9 +32,11 @@ These figures come from the submitted project report; they have not been indepen
 
 **Model selection.** The tuning script used for the report ranked Transformer configurations by test error, and validated on windows drawn at random from the same recordings as training. Choosing a configuration by its test error makes that test error optimistic, and a random validation split sits next to near-identical training windows, so it says little about which checkpoint or configuration generalises. The scripts now rank by validation results only and, by default, validate on the last part of each recording (see [experiment instructions](docs/EXPERIMENTS.md#model-selection-and-validation)). The reported Qiang figures have not yet been re-run under these rules.
 
-**The key finding:** strong performance on matched train/test conditions did not establish robustness to a new transmitter orientation.
+**The key finding:** strong performance on matched train/test conditions did not establish robustness to a new transmitter direction. The Figshare transfer result shows essentially no transfer: with distances of 1–5 m, a uniform random guess has a mean error of 1.6 m and always answering 3 m has 1.2 m, against 1.686 m for the Transformer.
 
-This is reference-point classification followed by coordinate mapping, not evidence of centimetre-level continuous positioning in an unseen building. Correct classifications produce exactly zero coordinate error. Mixed-orientation results and orientation-transfer results answer different questions and should not be combined into one accuracy claim.
+**Correction: direction, not orientation.** The submitted report describes the Figshare experiment as a change of transmitter orientation. The dataset's readme and setup diagram show that 30° and −60° are the transmitter's direction (bearing) from the receiver. At each distance the transmitter therefore stood in two different places, 1.4 m apart at 1 m and 7.1 m apart at 5 m. The experiment tests distance estimation from an unseen direction. It does not test a device turned on the spot, and neither dataset used here can.
+
+This is reference-point classification followed by coordinate mapping, not evidence of centimetre-level continuous positioning in an unseen building. Correct classifications produce exactly zero coordinate error. Mixed-direction results and direction-transfer results answer different questions and should not be combined into one accuracy claim.
 
 ## Pipeline
 
@@ -87,7 +90,8 @@ The tests build small synthetic datasets, so no download is needed. They cover d
 - The Qiang test split is the last 20 % of packets at each reference point, from the same session as training. Validate generalisation using capture/session-separated splits and unseen environments.
 - Pin dependency versions.
 - Preserve raw run metrics and seed/configuration records alongside future reproduced results.
-- Run the orientation-adaptation experiment on the Figshare data (the script exists; no results yet).
+- Run the direction-adaptation and angle-estimation experiments on the Figshare data (the scripts exist; no results yet).
+- Test real changes of device orientation, which needs new recordings.
 
 ## Attribution and provenance
 

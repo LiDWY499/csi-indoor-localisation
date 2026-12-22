@@ -135,6 +135,7 @@ def load_processed(path: Path) -> Dict:
         out["rec_train"] = d["rec_train"].astype(np.int64) if "rec_train" in files else out["rp_train"]
         out["rec_test"] = d["rec_test"].astype(np.int64) if "rec_test" in files else out["rp_test"]
         out["rp_coords"] = {int(r[0]): np.array([r[1], r[2]], dtype=np.float32) for r in d["rp_coords"]}
+        out["features"] = [str(f) for f in d["features"]] if "features" in files else ["amplitude"]
         if "coord_unit" in files:
             out["coord_unit"] = str(d["coord_unit"])
         else:

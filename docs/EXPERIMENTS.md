@@ -1,6 +1,6 @@
 # CSI Localisation Project
 
-This repository contains the code used for the CSI indoor localisation experiments. It supports Qiang Lab/Meeting Room experiments, classical baselines, DeepFi-style models, CNN, TCN, tuned Transformer models, and the Figshare Intel 5300 orientation-robustness benchmark.
+This repository contains the code used for the CSI indoor localisation experiments. It supports Qiang Lab/Meeting Room experiments, classical baselines, DeepFi-style models, CNN, TCN, tuned Transformer models, and the Figshare Intel 5300 direction-robustness benchmark.
 
 
 ## Repository structure
@@ -23,7 +23,8 @@ csi-indoor-localisation/
 │   ├── tcn_csi_windowed.py
 │   ├── transformer_csi_windowed.py
 │   ├── transformer_csi_tuned.py
-│   └── orientation_adaptation.py     orientation-adaptation experiment (section 14)
+│   ├── direction_adaptation.py       direction-adaptation experiment (section 14)
+│   └── angle_estimation.py           transmitter angle from antenna phases (section 15)
 └── tests/                            tests on synthetic data (python -m pytest tests)
 ```
 
@@ -219,19 +220,31 @@ python src\transformer_csi_tuned.py tune --processed runs\meeting_prepared\proce
 
 ## 9. Prepare Figshare robustness datasets
 
-Mixed orientation benchmark:
+The 10 recordings cover 5 distances (1–5 m) in 2 directions. The angle in each file name is the transmitter's direction from the receiver, measured from the broadside of its antenna array, not the way the transmitter faces. The submitted report called this "orientation".
+
+`--features` chooses the values stored for each packet. The default is `amplitude`, as in the report. Several can be combined, for example `--features amplitude antenna-phase`:
+
+| Kind | Values | What it holds |
+| --- | --- | --- |
+| `amplitude` | 90 | amplitude per antenna and subcarrier |
+| `antenna-phase` | 120 | cosine and sine of the phase difference between neighbouring antennas |
+| `subcarrier-phase` | 174 | cosine and sine of the phase difference between neighbouring subcarriers |
+
+Antenna phase differences depend on the transmitter's direction. They may help the mixed-coordinate benchmark, where direction is part of the answer, but can hurt transfer to an unseen direction. Compare with amplitude alone before drawing conclusions. The DeepFi-style `train` and `evaluate` commands expect the 90 amplitudes only.
+
+Mixed direction benchmark:
 
 ```bat
 python src\figshare_intel5300_prepare.py --data-dir figshare_intel5300\wifi_csi_data_loc --out-dir runs\fig_mixed_coordinate_50k --mode mixed-coordinate --max-packets-per-condition 50000
 ```
 
-Orientation transfer, 30 degrees to minus 60 degrees:
+Direction transfer, 30 degrees to minus 60 degrees:
 
 ```bat
 python src\figshare_intel5300_prepare.py --data-dir figshare_intel5300\wifi_csi_data_loc --out-dir runs\fig_train30_testminus60_50k --mode train30-testminus60 --max-packets-per-condition 50000
 ```
 
-Orientation transfer, minus 60 degrees to 30 degrees:
+Direction transfer, minus 60 degrees to 30 degrees:
 
 ```bat
 python src\figshare_intel5300_prepare.py --data-dir figshare_intel5300\wifi_csi_data_loc --out-dir runs\fig_trainminus60_test30_50k --mode trainminus60-test30 --max-packets-per-condition 50000
@@ -301,11 +314,11 @@ train_history.json
 tune_results_ranked.csv
 ```
 
-## 14. Orientation-adaptation experiment
+## 14. Direction-adaptation experiment
 
-`src/orientation_adaptation.py` asks how much of the orientation gap can be closed with a little target-orientation data. It reads a cross-orientation file from section 9 (`train30-testminus60` or `trainminus60-test30`): the training split is the source orientation and the test split is the target.
+`src/direction_adaptation.py` asks how much of the gap between directions can be closed with a little data from the target direction. It reads a cross-direction file from section 9 (`train30-testminus60` or `trainminus60-test30`): the training split is the source direction and the test split is the target.
 
-Each target recording is cut in time. The first `--adapt-fraction` (default 0.5) is the adaptation pool; the rest is the evaluation part. Every method is scored on the same evaluation part, which no method trains on. The methods are described in [MODELS.md](MODELS.md#orientation-adaptation-orientation_adaptationpy):
+Each target recording is cut in time. The first `--adapt-fraction` (default 0.5) is the adaptation pool; the rest is the evaluation part. Every method is scored on the same evaluation part, which no method trains on. The methods are described in [MODELS.md](MODELS.md#direction-adaptation-direction_adaptationpy):
 
 - `source_only`: no adaptation.
 - `standardise`, `coral`, `adabn`, `dann`: use the pool without labels.
@@ -316,11 +329,11 @@ Each target recording is cut in time. The first `--adapt-fraction` (default 0.5)
 Checkpoints are chosen on source validation data only (for the oracle, on its own pool), so no method sees target labels beyond what its row says. Each neural method runs once per seed (`--seeds`, default 0 1 2).
 
 ```bat
-python src\orientation_adaptation.py --processed runs\fig_train30_testminus60_50k\processed_dataset.npz --out-dir runs\adapt_tcn_train30_testminus60 --model tcn --with-knn
-python src\orientation_adaptation.py --processed runs\fig_trainminus60_test30_50k\processed_dataset.npz --out-dir runs\adapt_tcn_trainminus60_test30 --model tcn --with-knn
+python src\direction_adaptation.py --processed runs\fig_train30_testminus60_50k\processed_dataset.npz --out-dir runs\adapt_tcn_train30_testminus60 --model tcn --with-knn
+python src\direction_adaptation.py --processed runs\fig_trainminus60_test30_50k\processed_dataset.npz --out-dir runs\adapt_tcn_trainminus60_test30 --model tcn --with-knn
 ```
 
-Use `--model cnn` or `--model transformer` for the other networks; AdaBN is skipped for the Transformer, which has no BatchNorm. Outputs:
+Use `--model cnn` or `--model transformer` for the other networks; AdaBN is skipped for the Transformer, which has no BatchNorm. To test phase features, prepare the data with `--features` into a new folder and run the same command on it. Outputs:
 
 ```text
 results.csv     one row per method and seed
@@ -331,9 +344,25 @@ config.json     settings, packet counts and chance level
 
 Reading the results:
 
-- The labels are the 5 transmitter distances, so chance accuracy is 20 %. `summary.md` also gives the mean error of a uniform guess.
+- The labels are the 5 transmitter distances, so chance accuracy is 20 %. `summary.md` also gives the mean error of a uniform guess (1.6 m) and of always answering 3 m (1.2 m). A method that does not beat 1.2 m has not shown useful distance estimation.
 - The pool and the evaluation part come from the same recording, so the evaluation part is close in time to the adaptation data. Adapting once and then testing on a later session is a harder test, and these datasets cannot show it.
-- With two orientations, "orientation" is one fixed pair of angles. A result here does not show robustness to other angles, devices or rooms.
+- There is one fixed pair of directions. A result here does not show robustness to other directions, devices or rooms, or to a transmitter that is turned on the spot.
+
+## 15. Transmitter-angle estimation
+
+`src/angle_estimation.py` estimates the transmitter's direction from the phase differences between the receiver's three antennas. No location model is trained. It measures the constant phase each antenna adds using the first half of the recordings at one direction, then estimates the angle of the recordings at the other. It runs both ways round and uses the raw `.mat` files, not a prepared file.
+
+```bat
+python src\angle_estimation.py --data-dir figshare_intel5300\wifi_csi_data_loc --out-dir runs\angle_estimation
+```
+
+`summary.md` lists the errors next to two answers that need no CSI: always the calibration angle (90° error) and always broadside (0°).
+
+Reading the results:
+
+- The dataset does not say in which order the antennas are numbered along the array, and one calibration direction cannot reveal it. Both orders are reported. Do not pick the one with the lower target error, because that uses the target labels.
+- `config.json` gives the antenna offsets for each calibration recording. If they differ widely between distances, the offsets are not constant or reflections are strong, and the calibration cannot be trusted.
+- The output is an angle, not a position. A position also needs a distance, which this method does not give.
 
 
 
