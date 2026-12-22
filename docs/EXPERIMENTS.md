@@ -11,7 +11,8 @@ csi-indoor-localisation/
 ├── requirements.txt
 ├── docs/
 │   ├── EXPERIMENTS.md
-│   └── MODELS.md                     model descriptions and references
+│   ├── MODELS.md                     model descriptions and references
+│   └── RESULTS.md                    direction and angle results
 ├── src/
 │   ├── csi_common.py                 shared cleaning, scaling, windows, splits, metrics
 │   ├── csi_training.py               shared training and evaluation loop for the neural models
@@ -349,6 +350,8 @@ Reading the results:
 - There is one fixed pair of directions. A result here does not show robustness to other directions, devices or rooms, or to a transmitter that is turned on the spot.
 
 ## 15. Transmitter-angle estimation
+
+This method did not work on the Figshare recordings: it assumes a constant phase offset per antenna, and the offsets appear to jump by 180° between recordings. See [RESULTS.md](RESULTS.md#transmitter-angle).
 
 `src/angle_estimation.py` estimates the transmitter's direction from the phase differences between the receiver's three antennas. No location model is trained. It measures the constant phase each antenna adds using the first half of the recordings at one direction, then estimates the angle of the recordings at the other. It runs both ways round and uses the raw `.mat` files, not a prepared file.
 

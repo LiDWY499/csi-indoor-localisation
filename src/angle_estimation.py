@@ -7,6 +7,9 @@ from __future__ import annotations
 # adds an unknown constant phase to each antenna, so the offsets are measured at one direction (the
 # source) and the other direction (the target) is then estimated without using any of its labels.
 #
+# On the real recordings the offsets are not constant: they appear to jump by 180 degrees between
+# recordings, so this method fails there. See docs/RESULTS.md.
+#
 # The dataset does not say which way the antennas are numbered along the array. One calibration
 # direction cannot reveal it, so the calibrated result is reported for both orders. Choosing the order
 # by its target error would use target labels.

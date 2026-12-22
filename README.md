@@ -36,6 +36,8 @@ These figures come from the submitted project report; they have not been indepen
 
 **Correction: direction, not orientation.** The submitted report describes the Figshare experiment as a change of transmitter orientation. The dataset's readme and setup diagram show that 30° and −60° are the transmitter's direction (bearing) from the receiver. At each distance the transmitter therefore stood in two different places, 1.4 m apart at 1 m and 7.1 m apart at 5 m. The experiment tests distance estimation from an unseen direction. It does not test a device turned on the spot, and neither dataset used here can.
 
+**Follow-up experiments.** Re-run with the current scripts, source-only models again performed near chance at the unseen direction (20–31 % accuracy, 20 % for guessing). Aligning the two directions without labels did not fix this reliably. A few labelled windows from the new direction did, but only within the same recordings. Estimating the transmitter's angle from antenna phases failed, probably because the receiver's phases jump by 180° between recordings. Each test has only five independent recordings. See [the full results](docs/RESULTS.md).
+
 This is reference-point classification followed by coordinate mapping, not evidence of centimetre-level continuous positioning in an unseen building. Correct classifications produce exactly zero coordinate error. Mixed-direction results and direction-transfer results answer different questions and should not be combined into one accuracy claim.
 
 ## Pipeline
@@ -80,6 +82,7 @@ The tests build small synthetic datasets, so no download is needed. They cover d
 - `src/`: data preparation, baselines and neural model scripts. `csi_common.py` and `csi_training.py` hold the helpers the scripts share.
 - `tests/`: tests on synthetic data.
 - `docs/EXPERIMENTS.md`: experimental workflow and command lines.
+- `docs/RESULTS.md`: results of the direction-adaptation and angle-estimation experiments.
 - `docs/MODELS.md`: what each model does in the code, and the published work it builds on.
 - `requirements.txt`: original dependency list.
 
@@ -90,7 +93,7 @@ The tests build small synthetic datasets, so no download is needed. They cover d
 - The Qiang test split is the last 20 % of packets at each reference point, from the same session as training. Validate generalisation using capture/session-separated splits and unseen environments.
 - Pin dependency versions.
 - Preserve raw run metrics and seed/configuration records alongside future reproduced results.
-- Run the direction-adaptation and angle-estimation experiments on the Figshare data (the scripts exist; no results yet).
+- Record several sessions per distance and direction, with a phase calibration after each receiver restart, and hold out whole sessions for testing.
 - Test real changes of device orientation, which needs new recordings.
 
 ## Attribution and provenance
