@@ -86,7 +86,7 @@ The method assumes that each antenna adds a constant phase in every recording. T
 | −60° | 2 | 138 | −10 | −11 | 140 | −8 |
 | −60° | 3 | 13 | −21 | 74 | −31 | −27 |
 
-In the first three rows the values form two groups about 180° apart. If 180° jumps are ignored, each of those rows lies within 40°. The fourth row does not show this clearly. The Intel 5300 is known for it: Zubow, Gawłowicz and Dressler ([arXiv:2005.03755](https://arxiv.org/abs/2005.03755)) cite earlier work that found its phase offsets take two possible values.
+In the first three rows the values form two groups about 180° apart. If 180° jumps are ignored, each of those rows lies within about 40°. The fourth row does not show this clearly. The Intel 5300 is known for it: Zubow, Gawłowicz and Dressler ([arXiv:2005.03755](https://arxiv.org/abs/2005.03755)) cite earlier work that found its phase offsets take two possible values.
 
 Two cautions:
 
