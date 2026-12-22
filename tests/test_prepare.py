@@ -90,7 +90,7 @@ def test_mixed_modes_test_on_the_later_part_of_each_recording(tmp_path):
 
 def test_export_raw_refuses_a_non_empty_folder(tmp_path):
     (tmp_path / "out").mkdir()
-    (tmp_path / "out" / "keep.txt").write_text("x")
+    (tmp_path / "out" / "keep.txt").write_text("x", encoding="utf-8")
     with pytest.raises(SystemExit):
         fig.export_raw_layout([], tmp_path / "out")
     assert (tmp_path / "out" / "keep.txt").exists()

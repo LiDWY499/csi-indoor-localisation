@@ -27,7 +27,7 @@ def processed(tmp_path_factory):
 
 
 def read_metrics(path: Path):
-    m = json.loads(path.read_text())
+    m = json.loads(path.read_text(encoding="utf-8"))
     assert m["coord_unit"] == "grid"
     assert np.isfinite(m["mean_error_grid"])
     return m
@@ -59,7 +59,7 @@ def test_tuning_runs_and_tests_only_the_selected_configuration(processed, tmp_pa
         "transformer_csi_tuned.py", "tune", "--processed", processed, "--out-dir", tmp_path / "tune",
         "--preset", "quick", "--max-runs", "2", "--epochs", "1", "--window-size", "5", "--cpu", "--no-progress",
     )
-    ranked = json.loads((tmp_path / "tune" / "tune_results_ranked.json").read_text())
+    ranked = json.loads((tmp_path / "tune" / "tune_results_ranked.json").read_text(encoding="utf-8"))
     assert len(ranked) == 2
     assert not any(k.startswith("test") or "mean_error_" in k for k in ranked[0])
     assert (tmp_path / "tune" / "best_run_test" / "metrics.json").exists()
@@ -69,7 +69,7 @@ def test_tuning_runs_and_tests_only_the_selected_configuration(processed, tmp_pa
 def test_classical_baselines(processed, tmp_path):
     run("classical_csi_baselines_windowed.py", "--processed", processed, "--out-dir", tmp_path / "cls",
         "--window-size", "5", "--models", "knn", "rf", "--rf-trees", "10", "--jobs", "1")
-    per_model = json.loads((tmp_path / "cls" / "metrics_per_model.json").read_text())
+    per_model = json.loads((tmp_path / "cls" / "metrics_per_model.json").read_text(encoding="utf-8"))
     assert set(per_model) == {"knn", "rf"}
     for m in per_model.values():
         assert m["coord_unit"] == "grid" and m["num_estimates"] == 18

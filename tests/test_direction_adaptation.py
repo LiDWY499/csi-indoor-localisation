@@ -86,12 +86,12 @@ def test_every_method_runs_and_writes_results(tmp_path, model):
     if model != "transformer":
         expected.add("adabn")          # the Transformer has no BatchNorm
     assert methods == expected
-    with open(tmp_path / "out" / "summary.csv") as f:
+    with open(tmp_path / "out" / "summary.csv", encoding="utf-8") as f:
         summary = {r["method"]: r for r in csv.DictReader(f)}
     assert summary["source_only"]["runs"] == "2" and summary["knn_oracle"]["runs"] == "1"
-    assert "chance" in (tmp_path / "out" / "summary.md").read_text()
+    assert "chance" in (tmp_path / "out" / "summary.md").read_text(encoding="utf-8")
     # Every method is scored on the same evaluation windows: 3 recordings x 100 packets / 5.
-    cfg = (tmp_path / "out" / "config.json").read_text()
+    cfg = (tmp_path / "out" / "config.json").read_text(encoding="utf-8")
     assert '"eval_windows": 60' in cfg
 
 
@@ -116,3 +116,21 @@ def test_mixed_direction_files_are_refused(tmp_path):
     args = argparse.Namespace(processed=str(path), out_dir=str(tmp_path / "o"))
     with pytest.raises(ValueError, match="cross-direction"):
         da.run(args)
+
+
+def test_equal_validation_accuracy_is_split_by_loss(monkeypatch):
+    import torch
+    losses, epoch = [0.5, 0.1, 0.3], []
+
+    # Training stamps the epoch number on the weights; validation accuracy is always perfect.
+    def fake_epoch(model, loader, criterion, device, optimizer=None, grad_clip=0.0):
+        if optimizer is not None:
+            epoch.append(1)
+            torch.nn.init.constant_(model.weight, len(epoch))
+            return 0.0, 1.0
+        return losses[len(epoch) - 1], 1.0
+
+    monkeypatch.setattr(da, "run_epoch", fake_epoch)
+    w = da.Windows(np.zeros((8, 1), np.float32), np.repeat([0, 1], 4), np.zeros((8, 2)), np.repeat([0, 1], 4), np.ones(8))
+    s = da.TrainSettings(3, 4, 1e-3, 0.0, 0.25, 0, torch.device("cpu"))
+    assert da.train_supervised(torch.nn.Linear(1, 2), w, s).weight.unique().tolist() == [2.0]

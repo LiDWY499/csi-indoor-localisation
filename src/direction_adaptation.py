@@ -189,6 +189,7 @@ def _optimiser(params, s: TrainSettings, epochs: int):
 
 
 # Train on labelled windows; keep the epoch with the best accuracy on a block-validation split of them.
+# Equal accuracies are split by loss: on this dataset accuracy reaches 1.0 in the first epoch.
 def train_supervised(model: nn.Module, w: Windows, s: TrainSettings) -> nn.Module:
     tr, va = split_train_val(w.y, w.rec, s.val_ratio, mode="block", seed=s.seed)
     model.to(s.device)
@@ -196,13 +197,13 @@ def train_supervised(model: nn.Module, w: Windows, s: TrainSettings) -> nn.Modul
     val_loader = make_loader(w.X[va], w.y[va], s.batch_size, False)
     criterion = nn.CrossEntropyLoss()
     opt, sched = _optimiser(model.parameters(), s, s.epochs)
-    best, best_state = -1.0, None
+    best, best_state = (-1.0, 0.0), None
     for _ in range(s.epochs):
         run_epoch(model, train_loader, criterion, s.device, optimizer=opt, grad_clip=1.0)
-        _, val_acc = run_epoch(model, val_loader, criterion, s.device)
+        val_loss, val_acc = run_epoch(model, val_loader, criterion, s.device)
         sched.step()
-        if val_acc > best:
-            best, best_state = val_acc, copy.deepcopy(model.state_dict())
+        if (val_acc, -val_loss) > best:
+            best, best_state = (val_acc, -val_loss), copy.deepcopy(model.state_dict())
     model.load_state_dict(best_state)
     return model
 
@@ -222,7 +223,7 @@ def train_dann(model: nn.Module, src: Windows, pool: Windows, s: TrainSettings) 
     ce, bce = nn.CrossEntropyLoss(), nn.BCEWithLogitsLoss()
     opt, sched = _optimiser(list(model.parameters()) + list(disc.parameters()), s, s.epochs)
     total = max(s.epochs * len(train_loader), 1)
-    best, best_state, step = -1.0, None, 0
+    best, best_state, step = (-1.0, 0.0), None, 0
     for _ in range(s.epochs):
         model.train(); disc.train()
         for xb, yb in train_loader:
@@ -239,9 +240,9 @@ def train_dann(model: nn.Module, src: Windows, pool: Windows, s: TrainSettings) 
             opt.step()
             step += 1
         sched.step()
-        _, val_acc = run_epoch(model, val_loader, ce, s.device)
-        if val_acc > best:
-            best, best_state = val_acc, copy.deepcopy(model.state_dict())
+        val_loss, val_acc = run_epoch(model, val_loader, ce, s.device)
+        if (val_acc, -val_loss) > best:
+            best, best_state = (val_acc, -val_loss), copy.deepcopy(model.state_dict())
     tap.remove()
     model.load_state_dict(best_state)
     return model

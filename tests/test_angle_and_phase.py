@@ -43,8 +43,8 @@ def test_calibrating_at_one_direction_finds_the_other(tmp_path, order):
     # Either order fits the calibration direction, which is why it cannot be chosen there.
     matched = [r for r in rows if r["method"].startswith("calibrated") and r["part"] == "source_later_half"]
     assert max(r["mean_abs_error_deg"] for r in matched) < 5
-    assert "Do not pick one" in (tmp_path / "o" / "summary.md").read_text()
-    assert len(json.loads((tmp_path / "o" / "config.json").read_text())["diagnostics"]) == 2
+    assert "Do not pick one" in (tmp_path / "o" / "summary.md").read_text(encoding="utf-8")
+    assert len(json.loads((tmp_path / "o" / "config.json").read_text(encoding="utf-8"))["diagnostics"]) == 2
 
 
 def test_uncalibrated_order_is_chosen_on_source_data_only():
@@ -89,7 +89,7 @@ def test_phase_features_reach_the_adaptation_experiment(tmp_path, monkeypatch):
             "--processed", str(tmp_path / "p" / "processed_dataset.npz"), "--out-dir", str(tmp_path / model),
             "--model", model, "--methods", "source_only", "--seeds", "0", "--epochs", "1", "--cpu",
         ]))
-        cfg = json.loads((tmp_path / model / "config.json").read_text())
+        cfg = json.loads((tmp_path / model / "config.json").read_text(encoding="utf-8"))
         assert cfg["num_features"] == 90 + 120 + 174 and cfg["features"] == fig.FEATURE_KINDS
         assert cfg["chance"]["mean_error"] == pytest.approx(1.6)
         assert cfg["chance"]["constant_mean_error"] == pytest.approx(1.2)
