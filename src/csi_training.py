@@ -179,15 +179,17 @@ def fit_simple(model, data: TrainWindows, args, best_path: Path, model_meta: Dic
     optimizer = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=args.weight_decay)
     scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=max(args.epochs, 1))
 
-    best_val_acc, history = -1.0, []
+    best_val_acc, best_val_loss, history = -1.0, float("inf"), []
     for epoch in range(1, args.epochs + 1):
         train_loss, train_acc = run_epoch(model, train_loader, criterion, device, optimizer=optimizer)
         val_loss, val_acc = run_epoch(model, val_loader, criterion, device)
         scheduler.step()
         history.append({"epoch": epoch, "train_loss": train_loss, "train_acc": train_acc, "val_loss": val_loss, "val_acc": val_acc})
         print(f"Epoch {epoch:03d}/{args.epochs} | train_loss={train_loss:.4f} train_acc={train_acc:.4f} | val_loss={val_loss:.4f} val_acc={val_acc:.4f}")
-        if val_acc > best_val_acc:
-            best_val_acc = val_acc
+        # Equal accuracies are split by loss, as in the tuned Transformer script; otherwise the first
+        # epoch to reach a perfect validation accuracy would always win.
+        if (val_acc, -val_loss) > (best_val_acc, -best_val_loss):
+            best_val_acc, best_val_loss = val_acc, val_loss
             meta = {
                 **data.checkpoint_meta(), **model_meta, "window_size": args.window_size,
                 "seed": args.seed, "val_ratio": args.val_ratio, "val_split": args.val_split,

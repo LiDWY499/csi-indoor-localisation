@@ -88,7 +88,7 @@ The tests build small synthetic datasets, so no download is needed. They cover d
 
 ## Limitations and next steps
 
-- Re-run the Qiang experiments with validation-only model selection and block validation, over several seeds.
+- Run the matched benchmark (`src/matched_benchmark.py`) on the Qiang data: all models, block validation, several seeds and a packet-order test. The script exists; there are no results yet.
 - Confirm the Qiang grid spacing before quoting any Qiang error in metres.
 - The Qiang test split is the last 20 % of packets at each reference point, from the same session as training. Validate generalisation using capture/session-separated splits and unseen environments.
 - Pin dependency versions.

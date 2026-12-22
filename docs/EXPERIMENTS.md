@@ -24,6 +24,7 @@ csi-indoor-localisation/
 │   ├── tcn_csi_windowed.py
 │   ├── transformer_csi_windowed.py
 │   ├── transformer_csi_tuned.py
+│   ├── matched_benchmark.py          all models on one dataset (section 16)
 │   ├── direction_adaptation.py       direction-adaptation experiment (section 14)
 │   └── angle_estimation.py           transmitter angle from antenna phases (section 15)
 └── tests/                            tests on synthetic data (python -m pytest tests)
@@ -281,7 +282,7 @@ python -m pip install pytest
 python -m pytest tests
 ```
 
-The tests use small synthetic datasets and finish in about a minute on CPU.
+The tests use small synthetic datasets and finish in a few minutes on CPU.
 
 ## 12. Check results
 
@@ -367,5 +368,22 @@ Reading the results:
 - `config.json` gives the antenna offsets for each calibration recording. If they differ widely between distances, the offsets are not constant or reflections are strong, and the calibration cannot be trusted.
 - The output is an angle, not a position. A position also needs a distance, which this method does not give.
 
+## 16. Matched benchmark (Qiang Lab and Meeting Room)
 
+`src/matched_benchmark.py` compares k-NN, SVM, Random Forest, CNN, TCN and the final Transformer on one prepared dataset, with the same test windows and scoring. Neural models use block validation and the settings in sections 6 to 8. No setting is chosen on the test split. Prepare the data again first (section 3) if it was made by the submitted version.
 
+```bat
+python src\matched_benchmark.py --processed runs\meeting_prepared\processed_dataset.npz --out-dir runs\benchmark_meeting --order-test
+python src\matched_benchmark.py --processed runs\lab_prepared\processed_dataset.npz --out-dir runs\benchmark_lab --order-test
+```
+
+- Neural models and the Random Forest run with five seeds (`--seeds`). k-NN and the SVM have no randomness and run once.
+- All models score every test packet or window, and each window gives one reference point (highest score).
+- The SVM and the Random Forest train on at most 200 packets per reference point, spread evenly over the training packets. Raise `--svm-max-per-class` and `--rf-max-per-class` to use more, at a large cost in time. k-NN uses all training packets, and the neural models use 90 % of the training windows, with the rest for validation. State this when comparing them.
+- In each window, k-NN and the Random Forest average packet probabilities. The SVM takes one vote per packet.
+- `--order-test` asks whether the neural models use packet order. `shuffled_test` gives the normal model windows with their packets shuffled. `shuffled_both` trains and tests on shuffled windows. If `shuffled_both` matches the normal model, packet order adds nothing useful on this dataset.
+- Finished runs are kept in `predictions/`. If the script is interrupted, run the same command again to continue.
+
+Outputs: `summary.md` (tables), `summary.csv`, `comparisons.csv` (differences from the Transformer, and from the unshuffled model), `runs.csv` (one row per seed) and `config.json` (settings, dataset size and guessing references).
+
+The 95 % intervals resample reference points, because windows from one point are nearly copies of each other. They describe this session only: the training and test packets come from the same recordings. `error when wrong` and `wrong answers at the nearest point` help explain why the two rooms differ.

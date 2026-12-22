@@ -62,6 +62,7 @@ A Transformer encoder [12] over the packets of a window:
 The same design with these changes:
 
 - The input projection is LayerNorm → Linear → GELU → dropout (`--input-dropout`).
+- The first LayerNorm works on each packet across its 90 features. It removes the packet's average level and scale, so the model sees only the pattern over antennas and subcarriers. The CNN, the TCN and the original Transformer have no such step.
 - Layer normalisation after each sub-layer by default (`--norm-first` restores pre-norm).
 - Pooling by the classification token or by averaging over packets (`--pooling`).
 - Training uses label smoothing [17], AdamW [18], a cosine learning-rate schedule [19], gradient clipping and early stopping on validation accuracy.
