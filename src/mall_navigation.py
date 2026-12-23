@@ -220,7 +220,8 @@ def write_demo(args) -> None:
         for name in names:
             t, mine = local[name], np.flatnonzero(found["walk"] == name)
             ask = np.arange(0, t.waypoints[-1, 0], 0.5)
-            xy, fl = follow_walk(t, found["time"][mine], found["xy"][mine], found["sigma"][mine], maps, floors, found["floor"][mine], ask, setting)
+            beacons_only = ~np.isin(found["time"][mine], [s[0] for s in t.wifi])
+            xy, fl = follow_walk(t, found["time"][mine], found["xy"][mine], found["sigma"][mine], maps, floors, found["floor"][mine], ask, setting, beacons_only)
             ok = np.isfinite(xy[:, 0])
             records.append({"type": "walk", "floor": f, "t": ask[ok].tolist(), "est": np.round(xy[ok], 1).tolist(), "estFloor": fl[ok].tolist(),
                             "true": np.round(t.position(ask[ok]), 1).tolist()})

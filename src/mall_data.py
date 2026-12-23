@@ -22,6 +22,8 @@ from scipy.signal import find_peaks
 
 CHINA = timezone(timedelta(hours=8))
 MAX_SIGNAL_AGE = 10.0      # seconds; Android repeats old Wi-Fi results, and older ones describe earlier places
+BEACON_WINDOW = 4.0        # seconds of Bluetooth beacon readings averaged into one scan
+WIFI_GAP = 3.0             # after this long without Wi-Fi, beacons alone make a scan, every two seconds
 
 
 @dataclass
@@ -34,12 +36,43 @@ class Trace:
     start: float                   # Unix time in seconds; all other times are seconds from here
     waypoints: np.ndarray          # time, x, y
     scans: List[Tuple[float, List[str], np.ndarray, np.ndarray]] = field(default_factory=list)   # time, ids, RSSI, age
+    wifi: List[Tuple[float, List[str], np.ndarray, np.ndarray]] = field(default_factory=list)    # the same, Wi-Fi only
+    beacons: Tuple[np.ndarray, np.ndarray, np.ndarray] = None                                    # time, id, RSSI
+    copy_of: str = ""              # name of an identical recording earlier in the dataset
     steps: np.ndarray = None       # time, acceleration swing, heading (radians clockwise from map north)
 
     # True position at any time, assuming steady walking between waypoints.
     def position(self, t) -> np.ndarray:
         w = self.waypoints
         return np.stack([np.interp(t, w[:, 0], w[:, 1]), np.interp(t, w[:, 0], w[:, 2])], axis=-1)
+
+
+# What the phone knew at each moment: every Wi-Fi scan with the beacons heard just before it, and beacons
+# alone where Wi-Fi is missing. `wifi_limit` keeps only the first Wi-Fi scans, as phones that limit scanning do.
+def build_scans(trace: Trace, wifi_limit: int = None) -> List[Tuple[float, List[str], np.ndarray, np.ndarray]]:
+    wifi = trace.wifi if wifi_limit is None else trace.wifi[:wifi_limit]
+    when, ident, rssi = trace.beacons
+
+    def heard(t):
+        a, b = np.searchsorted(when, [t - BEACON_WINDOW, t], side="right")
+        names, place = np.unique(ident[a:b], return_inverse=True)
+        n = np.bincount(place, minlength=len(names))
+        mean = lambda v: np.bincount(place, weights=v, minlength=len(names)) / np.maximum(n, 1)
+        return names.tolist(), mean(rssi[a:b]), mean(t - when[a:b])
+
+    scans = []
+    for t, names, level, age in wifi:
+        extra, b_level, b_age = heard(t)
+        scans.append((t, names + extra, np.concatenate([level, b_level]).astype(np.float32), np.concatenate([age, b_age]).astype(np.float32)))
+    wifi_times = np.array([s[0] for s in wifi])
+    for t in np.arange(1.0, trace.waypoints[-1, 0] + 2, 2.0):
+        last = np.searchsorted(wifi_times, t, side="right") - 1
+        if last >= 0 and t - wifi_times[last] < WIFI_GAP:
+            continue
+        names, level, age = heard(t)
+        if names:
+            scans.append((float(t), names, level.astype(np.float32), age.astype(np.float32)))
+    return sorted(scans, key=lambda s: s[0])
 
 
 # Heading of the top edge of a phone held flat, from Android's rotation vector.
@@ -63,7 +96,13 @@ def find_steps(acc: np.ndarray, rot: np.ndarray) -> np.ndarray:
     swing = np.array([np.ptp(smooth[max(0, p - 15):p + 15]) for p in peaks])
     h = heading_from_rotation(rot[:, 1:4])
     s, c = (np.interp(grid[peaks], rot[:, 0], uniform_filter1d(f(h), 15)) for f in (np.sin, np.cos))
-    return np.column_stack([grid[peaks], swing, np.arctan2(s, c)])
+    steps = np.column_stack([grid[peaks], swing, np.arctan2(s, c)])
+    # Walking is a rhythm. Single peaks come from turning or handling the phone while standing, so a step
+    # only counts within a run of four. The first three of a run are known once the fourth arrives.
+    runs = np.split(np.arange(len(steps)), np.flatnonzero(np.diff(steps[:, 0]) > 1.0) + 1)
+    for run in runs:
+        steps[run[:4], 0] = steps[run[3], 0] if len(run) >= 4 else np.nan
+    return steps[np.isfinite(steps[:, 0])]
 
 
 def read_trace(path: Path) -> Trace:
@@ -101,21 +140,17 @@ def read_trace(path: Path) -> Trace:
     trace = Trace(path.parts[-4], path.parts[-3], path.stem, phone, datetime.fromtimestamp(start / 1000, CHINA).strftime("%Y-%m-%d"),
                   start / 1000, way, steps=find_steps(acc, rot))
     beacons.sort()
-    b_time = np.array([b[0] for b in beacons])
-    previous = -np.inf
+    b_time = np.array([b[0] for b in beacons], dtype=float)
+    trace.beacons = ((b_time - start) / 1000, np.array([b[1] for b in beacons], dtype=object).astype(str), np.array([b[2] for b in beacons], dtype=float))
     for t in sorted(wifi):
         seen: Dict[str, Tuple[float, float]] = {}
         for ap, rssi, age in wifi[t]:
             if age <= MAX_SIGNAL_AGE:
                 seen[ap] = (rssi, max(age, 0.0))
-        # Beacon signals heard since the last Wi-Fi scan join this one.
-        for i in np.flatnonzero((b_time > previous) & (b_time <= t)) if len(b_time) else []:
-            _, ident, rssi = beacons[i]
-            seen[ident] = (rssi, (t - b_time[i]) / 1000)
-        previous = t
         if seen:
             values = np.array(list(seen.values()), dtype=np.float32)
-            trace.scans.append(((t - start) / 1000, list(seen), values[:, 0], values[:, 1]))
+            trace.wifi.append(((t - start) / 1000, list(seen), values[:, 0], values[:, 1]))
+    trace.scans = build_scans(trace)
     return trace
 
 
@@ -158,6 +193,10 @@ def load_mall(root: Path, cache: Path = None, jobs: int = None) -> Tuple[List[Tr
         raise SystemExit(f"No traces found under {base}. Expected <site>/<floor>/path_data_files/*.txt")
     with Pool(jobs) as pool:
         traces = pool.map(read_trace, files, chunksize=8)
+    first = {}
+    for t in traces:
+        t.copy_of = first.setdefault((t.site, t.floor, t.start), t.name)
+        t.copy_of = "" if t.copy_of == t.name else t.copy_of
     plans = {(p.parent.name, p.name): read_floor_plan(p) for p in sorted({f.parent.parent for f in files})}
     if cache is not None:
         Path(cache).parent.mkdir(parents=True, exist_ok=True)

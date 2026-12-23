@@ -71,8 +71,9 @@ def main():
     for name in args.models:
         t0 = time.time()
         if name == "hybrid":
-            share = min(np.arange(0, 1.01, 0.1), key=lambda a: np.linalg.norm(mix(done, 0, a)[0] - val.xy, axis=1).mean())
-            done[name], choice = (mix(done, 0, share), mix(done, 1, share)), {"knn_share": round(float(share), 1)}
+            both = lambda part, a: mix(done, part, (a, a), np.zeros(1, dtype=bool))
+            share = min(np.arange(0, 1.01, 0.1), key=lambda a: np.linalg.norm(both(0, a)[0] - val.xy, axis=1).mean())
+            done[name], choice = (both(0, share), both(1, share)), {"knn_share": round(float(share), 1)}
         else:
             predict, choice = fit(name, train, val, len(floors), args.seed, args)
             done[name] = predict(val), predict(test)

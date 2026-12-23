@@ -15,7 +15,11 @@ from __future__ import annotations
 # - Errors are measured only at waypoints, where the surveyor marked the true position, and each estimate
 #   uses signals received up to that moment (step detection looks at most one second ahead).
 # - Every choice (k, epoch, filter settings) is made on validation walks, never on the test walks.
+# - Many phones limit Wi-Fi scanning. Models therefore also train on Bluetooth beacons alone, settings are
+#   chosen for normal and limited phones together, and "new-walk, limited Wi-Fi" repeats the test with only
+#   the first four Wi-Fi scans of each walk.
 import argparse
+import copy
 import csv
 import json
 import time
@@ -30,12 +34,14 @@ import torch.nn.functional as F
 import transformer_csi_tuned as report_transformer
 from csi_common import ensure_dir, save_json
 from csi_training import get_device, set_seed
-from mall_data import FloorPlan, Trace, load_mall
+from mall_data import FloorPlan, Trace, build_scans, load_mall
 from matched_benchmark import FOCUS_C, PointBootstrap
 
 LATER = "2019-12-01"
 MODELS = ["knn", "rf", "report", "signal", "hybrid"]      # hybrid needs knn and signal before it
-MIN_RSSI, HISTORY, MAX_SIGNALS = -100.0, 5, 80
+MIN_RSSI, HISTORY, MAX_SIGNALS, MAX_BEACONS = -100.0, 5, 64, 16
+STRONG_BEACON = -80.0      # dBm
+LIMIT = 4                  # Wi-Fi scans left to a phone that limits scanning
 
 
 # ---------------------------------------------------------------- splits and scans
@@ -58,18 +64,25 @@ def split_walks(traces: List[Trace], split: str, seed: int) -> Tuple[List[int], 
             rest += ids[n:].tolist()
     rest = rng.permutation(rest).tolist()
     n_val = max(1, round(len(rest) / 8))
-    return sorted(rest[n_val:]), sorted(rest[:n_val]), sorted(test)
+    originals = lambda ids: sorted(i for i in ids if not traces[i].copy_of)      # one recording appears twice
+    return originals(rest[n_val:]), originals(rest[:n_val]), originals(test)
 
 
 class Scans:
-    """All scans of some walks: signal lists, true position, true floor, and which walk each belongs to."""
+    """All scans of some walks: signal lists, true position, true floor, and which walk each belongs to.
 
-    def __init__(self, traces: List[Trace], ids: List[int], vocab: Dict[str, int], floors: List[str]):
+    `views` lists how many Wi-Fi scans to keep: None for all, 0 for beacons alone. Training uses both."""
+
+    def __init__(self, traces: List[Trace], ids: List[int], vocab: Dict[str, int], floors: List[str], views=(None,)):
         self.walk, self.time, self.xy, self.floor, signals = [], [], [], [], []
-        for i in ids:
+        self.is_beacon = np.zeros(len(vocab), dtype=bool)
+        self.is_beacon[[k for a, k in vocab.items() if a.startswith("beacon:")]] = True
+        for i, view in [(i, v) for v in views for i in ids]:
             t = traces[i]
-            for when, names, rssi, age in t.scans:
+            for when, names, rssi, age in t.scans if view is None else build_scans(t, view):
                 known = [(vocab[a], r, g) for a, r, g in zip(names, rssi, age) if a in vocab]
+                if not known:                      # says nothing about position
+                    continue
                 signals.append(np.array(sorted(known, key=lambda k: -k[1]), dtype=np.float32).reshape(-1, 3))
                 self.walk.append(i)
                 self.time.append(when)
@@ -78,9 +91,20 @@ class Scans:
         self.walk, self.time = np.array(self.walk), np.array(self.time)
         self.xy, self.floor = np.array(self.xy, dtype=np.float32), np.array(self.floor)
         self.signals, self.n_signals = signals, len(vocab)
+        self.no_wifi = np.array([self.is_beacon[s[:, 0].astype(int)].all() for s in signals], dtype=bool)
+        # 0 = has Wi-Fi, 1 = beacons with a strong one, 2 = weak beacons only. Each kind has its own usual error.
+        self.kind = np.where(self.no_wifi, np.where([s[0, 1] >= STRONG_BEACON for s in signals], 1, 2), 0)
 
     def __len__(self):
         return len(self.walk)
+
+    # The same scans without some of them, for scoring only.
+    def only(self, rows: np.ndarray) -> "Scans":
+        part = copy.copy(self)
+        for name in ("walk", "time", "xy", "floor", "no_wifi", "kind"):
+            setattr(part, name, getattr(self, name)[rows])
+        part.signals = [s for s, keep in zip(self.signals, rows) if keep]
+        return part
 
     # One row per scan, one column per signal source, 0 = not heard.
     def vectors(self) -> np.ndarray:
@@ -98,9 +122,11 @@ class Scans:
 
     # The strongest signals of each scan: id (0 = padding), and RSSI and age scaled to about 1.
     def tokens(self) -> Tuple[np.ndarray, np.ndarray]:
-        ids, values = np.zeros((len(self), MAX_SIGNALS), dtype=np.int64), np.zeros((len(self), MAX_SIGNALS, 2), dtype=np.float32)
+        size = MAX_SIGNALS + MAX_BEACONS
+        ids, values = np.zeros((len(self), size), dtype=np.int64), np.zeros((len(self), size, 2), dtype=np.float32)
         for i, s in enumerate(self.signals):
-            s = s[:MAX_SIGNALS]
+            beacon = self.is_beacon[s[:, 0].astype(int)]
+            s = np.concatenate([s[~beacon][:MAX_SIGNALS], s[beacon][:MAX_BEACONS]])
             ids[i, :len(s)] = s[:, 0] + 1
             values[i, :len(s), 0], values[i, :len(s), 1] = (s[:, 1] + 75) / 15, s[:, 2] / 5
         return ids, values
@@ -118,27 +144,35 @@ def build_vocab(traces: List[Trace], ids: List[int], min_walks: int) -> Dict[str
 # ---------------------------------------------------------------- models
 # Each returns, for every scan: position, expected error in metres, and floor probabilities.
 
+# Scans with Wi-Fi are compared with training scans that have Wi-Fi, and beacons alone with beacons alone.
 def fit_knn(train: Scans, val: Scans, n_floors: int, seed: int, args):
     X = train.vectors()
     norm = np.linalg.norm(X, axis=1)
+    pools = [np.flatnonzero(train.no_wifi == b) for b in (False, True)]
 
-    def predict(scans: Scans, k: int):
+    def predict(scans: Scans, ks: List[int]):
         Q = scans.vectors()
         xy, floor = np.zeros((len(Q), 2)), np.zeros((len(Q), n_floors))
-        for a in range(0, len(Q), 500):
-            q = Q[a:a + 500]
-            sim = q @ X.T / np.maximum(np.linalg.norm(q, axis=1)[:, None] * norm[None], 1e-6)
-            near = np.argpartition(-sim, k, axis=1)[:, :k]
-            w = np.maximum(np.take_along_axis(sim, near, 1), 1e-3) ** 8
-            w /= w.sum(axis=1, keepdims=True)
-            for f in range(n_floors):
-                floor[a:a + 500, f] = (w * (train.floor[near] == f)).sum(axis=1)
-            on = w * (train.floor[near] == floor[a:a + 500].argmax(axis=1)[:, None])      # average on one floor only
-            xy[a:a + 500] = (train.xy[near] * on[:, :, None]).sum(axis=1) / on.sum(axis=1, keepdims=True)
+        for b, k in enumerate(ks):
+            pool = pools[b] if len(pools[b]) > k else np.arange(len(X))
+            for rows in np.array_split(np.flatnonzero(scans.no_wifi == bool(b)), len(Q) // 500 + 1):
+                if not len(rows):
+                    continue
+                sim = Q[rows] @ X[pool].T / np.maximum(np.linalg.norm(Q[rows], axis=1)[:, None] * norm[pool][None], 1e-6)
+                best = np.argpartition(-sim, k, axis=1)[:, :k]
+                w = np.maximum(np.take_along_axis(sim, best, 1), 1e-3) ** 8
+                w /= w.sum(axis=1, keepdims=True)
+                near = pool[best]
+                for f in range(n_floors):
+                    floor[rows, f] = (w * (train.floor[near] == f)).sum(axis=1)
+                on = w * (train.floor[near] == floor[rows].argmax(axis=1)[:, None])      # average on one floor only
+                xy[rows] = (train.xy[near] * on[:, :, None]).sum(axis=1) / on.sum(axis=1, keepdims=True)
         return xy, None, floor
 
-    k = min((3, 5, 10, 20, 40), key=lambda k: np.linalg.norm(predict(val, k)[0] - val.xy, axis=1).mean())
-    return (lambda s: predict(s, k)), {"k": k}
+    choices = (3, 5, 10, 20, 40)
+    errors = [np.linalg.norm(predict(val, [k, k])[0] - val.xy, axis=1) for k in choices]
+    ks = [choices[int(np.argmin([e[val.no_wifi == b].mean() for e in errors]))] if (val.no_wifi == b).any() else 10 for b in (False, True)]
+    return (lambda s: predict(s, ks)), {"k": ks}
 
 
 def fit_rf(train: Scans, val: Scans, n_floors: int, seed: int, args):
@@ -197,7 +231,11 @@ def fit_transformer(kind: str, train: Scans, val: Scans, n_floors: int, seed: in
 
     if kind == "signal":
         model, lr, decay, batch, epochs = SignalTransformer(train.n_signals, n_floors), 1e-3, 1e-2, 64, args.epochs or 40
-        call = lambda data, rows, training: model(*(disturb if training else lambda *a: a)(data[0][rows], data[1][rows]))
+
+        def call(data, rows, training):
+            ids, values = data[0][rows], data[1][rows]
+            used = max(1, int((ids != 0).sum(dim=1).max()))                      # skip empty columns
+            return model(*(disturb if training else lambda *a: a)(ids[:, :used], values[:, :used]))
     else:
         model = report_transformer.build_model({**FOCUS_C, "input_dim": train.n_signals, "window_size": HISTORY, "num_classes": 3 + n_floors})
         lr, decay, batch, epochs = FOCUS_C["lr"], FOCUS_C["weight_decay"], FOCUS_C["batch_size"], args.epochs or 40
@@ -207,7 +245,9 @@ def fit_transformer(kind: str, train: Scans, val: Scans, n_floors: int, seed: in
     xy = torch.from_numpy((train.xy - centre) / spread).float().to(device)
     floor = torch.from_numpy(train.floor).to(device)
     optimizer = torch.optim.AdamW(model.parameters(), lr=lr, weight_decay=decay)
-    steps = epochs * -(-len(train) // batch)
+    # Beacon-only scans are short, so they get batches of their own.
+    groups = [torch.from_numpy(np.flatnonzero(train.no_wifi == b)).to(device) for b in (False, True)]
+    steps = epochs * sum(-(-len(g) // batch) for g in groups)
     scheduler = torch.optim.lr_scheduler.OneCycleLR(optimizer, lr, total_steps=steps, pct_start=0.1)
 
     # Output: position, log of the expected error, floor scores.
@@ -226,7 +266,8 @@ def fit_transformer(kind: str, train: Scans, val: Scans, n_floors: int, seed: in
     best, history = (np.inf, 0, None), []
     for epoch in range(1, epochs + 1):
         model.train()
-        for rows in torch.randperm(len(train), device=device).split(batch):
+        batches = [b for g in groups for b in g[torch.randperm(len(g), device=device)].split(batch) if len(g)]
+        for rows in (batches[i] for i in torch.randperm(len(batches)).tolist()):
             loss = loss_fn(call(data, rows, True), rows)
             optimizer.zero_grad(set_to_none=True)
             loss.backward()
@@ -234,7 +275,8 @@ def fit_transformer(kind: str, train: Scans, val: Scans, n_floors: int, seed: in
             optimizer.step()
             scheduler.step()
         pred, _, prob = evaluate(data_val, len(val))
-        score = float(np.linalg.norm(pred - val.xy, axis=1).mean() + 15 * (prob.argmax(1) != val.floor).mean())
+        cost = np.linalg.norm(pred - val.xy, axis=1) + 15 * (prob.argmax(1) != val.floor)
+        score = float(np.mean([cost[val.no_wifi == b].mean() for b in (False, True) if (val.no_wifi == b).any()]))
         history.append(round(score, 3))
         if score < best[0]:
             best = score, epoch, {k: v.detach().clone() for k, v in model.state_dict().items()}
@@ -282,25 +324,30 @@ STEP = 0.65      # metres; close to the usual step in the training walks, and ea
 # Follow one walk. Particles move with each step and are re-weighted by each signal estimate. Returns the
 # position at each requested time, using only what came before it.
 def follow_walk(trace: Trace, when: np.ndarray, xy: np.ndarray, sigma: np.ndarray, maps: Dict[str, WalkableMap], floors: List[str],
-                floor_prob: np.ndarray, ask: np.ndarray, setting: Dict, n: int = 500, seed: int = 0) -> Tuple[np.ndarray, np.ndarray]:
+                floor_prob: np.ndarray, ask: np.ndarray, setting: Dict, no_wifi: np.ndarray = None, n: int = 500, seed: int = 0) -> Tuple[np.ndarray, np.ndarray]:
     rng = np.random.default_rng(seed)
     out, out_floor = np.full((len(ask), 2), np.nan), np.full(len(ask), -1)
+    moved_since, still = 1, 0.2                   # readings repeated while standing still say little that is new
     events = sorted([(t, 1, i) for i, t in enumerate(when)] + [(s[0], 0, i) for i, s in enumerate(trace.steps)] + [(t, 2, i) for i, t in enumerate(ask)])
-    p, floor_score = None, np.zeros(len(floors))
+    no_wifi = np.zeros(len(when), dtype=bool) if no_wifi is None else no_wifi
+    p, floor_score, waiting = None, np.zeros(len(floors)), True      # waiting for the first Wi-Fi scan
     for t, kind, i in events:
         if kind == 1:
             floor_score += np.log(floor_prob[i] + 0.02)
-            if p is None:
+            if p is None or (waiting and not no_wifi[i]):      # beacons can start a walk, but Wi-Fi starts it better
+                waiting = bool(no_wifi[i])
                 p = xy[i] + rng.normal(0, sigma[i] / 1.5, (n, 2))
                 turn, length, w = rng.normal(0, 0.2, n), STEP * rng.normal(1, 0.12, n), np.full(n, 1 / n)
                 continue
             distance = np.linalg.norm(p - xy[i], axis=1)
-            w = w * np.exp(-setting["trust"] * 2 * distance / sigma[i]) + 1e-300
+            w = w * np.exp(-setting["trust"] * (1 if moved_since else still) * 2 * distance / sigma[i]) + 1e-300
+            moved_since = 0
             w /= w.sum()
             if 1 / (w ** 2).sum() < n / 2:
                 pick = np.searchsorted(np.cumsum(w), (rng.random() + np.arange(n)) / n).clip(max=n - 1)
                 p, turn, length, w = p[pick] + rng.normal(0, 0.15, (n, 2)), turn[pick] + rng.normal(0, 0.02, n), length[pick], np.full(n, 1 / n)
         elif kind == 0 and p is not None:
+            moved_since = 1
             angle = trace.steps[i, 2] + turn + rng.normal(0, 0.1, n)
             moved = p + length[:, None] * np.column_stack([np.sin(angle), np.cos(angle)]) + rng.normal(0, setting["drift"], (n, 2))
             if setting["walls"]:
@@ -319,9 +366,9 @@ SETTINGS = [{"trust": a, "drift": b, "walls": c} for a in (0.15, 0.4, 1.0) for b
 
 # ---------------------------------------------------------------- scoring at waypoints
 
-def score_walks(traces, ids, scans: Scans, prediction, sigma_default: float, maps, floors, setting=None, seed: int = 0):
+def score_walks(traces, ids, scans: Scans, prediction, typical: List[float], maps, floors, setting=None, seed: int = 0):
     xy, sigma, prob = prediction
-    sigma = np.full(len(xy), sigma_default) if sigma is None else sigma
+    sigma = np.asarray(typical)[scans.kind] if sigma is None else sigma
     rows = []
     for i in ids:
         t, mine = traces[i], np.flatnonzero(scans.walk == i)
@@ -334,15 +381,17 @@ def score_walks(traces, ids, scans: Scans, prediction, sigma_default: float, map
             est, fl = np.full((len(ask), 2), np.nan), np.full(len(ask), -1)
             est[ok], fl[ok] = xy[mine[last[ok]]], prob[mine[last[ok]]].argmax(axis=1)
         else:
-            est, fl = follow_walk(t, scans.time[mine], xy[mine], sigma[mine], maps, floors, prob[mine], ask, setting, seed=seed)
+            est, fl = follow_walk(t, scans.time[mine], xy[mine], sigma[mine], maps, floors, prob[mine], ask, setting, scans.no_wifi[mine], seed=seed)
         ok = np.isfinite(est[:, 0])                    # nothing can be said before the first scan
         rows.append(np.column_stack([np.full(ok.sum(), i), np.linalg.norm(est - t.waypoints[:, 1:], axis=1)[ok], fl[ok] == floors.index(t.floor), est[ok], ask[ok]]))
     return np.concatenate(rows)
 
 
-def mix(done: Dict, part: int, share: float):
+# `share` of k-NN for scans with Wi-Fi and for beacons alone.
+def mix(done: Dict, part: int, share: Tuple[float, float], no_wifi: np.ndarray):
     knn, signal = done["knn"][part], done["signal"][part]
-    return share * knn[0] + (1 - share) * signal[0], None, signal[2]
+    a = np.where(no_wifi, share[1], share[0])[:, None]
+    return a * knn[0] + (1 - a) * signal[0], None, signal[2]
 
 
 def run(args) -> List[Dict]:
@@ -363,29 +412,48 @@ def run(args) -> List[Dict]:
             if not te:
                 continue
             vocab = build_vocab(traces, tr, args.min_walks)
-            train, val, test = (Scans(traces, ids, vocab, floors) for ids in (tr, va, te))
+            train = Scans(traces, tr, vocab, floors, views=(None, 0))
+            # The same walks as recorded and as a phone with limited Wi-Fi would see them.
+            val, val_few, test = Scans(traces, va, vocab, floors), Scans(traces, va, vocab, floors, views=(LIMIT,)), Scans(traces, te, vocab, floors)
+            parts = [val, val_few, test] + ([Scans(traces, te, vocab, floors, views=(LIMIT,))] if split == "new-walk" else [])
             print(f"\n{site} {split}: walks {len(tr)}/{len(va)}/{len(te)} scans {len(train)}/{len(val)}/{len(test)} signal sources {len(vocab)}")
             done = {}
             for name in args.models:
                 t0 = time.time()
                 if name == "hybrid":
-                    share = min(np.arange(0, 1.01, 0.1), key=lambda a: np.linalg.norm(mix(done, 0, a)[0] - val.xy, axis=1).mean())
-                    p_val, p_test, choice = mix(done, 0, share), mix(done, 1, share), {"knn_share": round(float(share), 1)}
+                    def best(b):                      # best share for scans with Wi-Fi (b=0) or without (b=1)
+                        rows = val_few.no_wifi if b else ~val.no_wifi
+                        if not rows.any():
+                            return 0.5
+                        error = lambda a: np.linalg.norm(mix(done, b, (a, a), parts[b].no_wifi)[0][rows] - parts[b].xy[rows], axis=1).mean()
+                        return round(float(min(np.arange(0, 1.01, 0.1), key=error)), 1)
+                    share = best(0), best(1)
+                    predictions, choice = [mix(done, i, share, s.no_wifi) for i, s in enumerate(parts)], {"knn_share": share}
                 else:
-                    predict, choice = fit(name, train, val, len(floors), args.seed, args)
-                    p_val, p_test = predict(val), predict(test)
-                done[name] = p_val, p_test
-                typical = float(np.linalg.norm(p_val[0] - val.xy, axis=1).mean())
+                    predict, choice = fit(name, train, Scans(traces, va, vocab, floors, views=(None, 0)), len(floors), args.seed, args)
+                    predictions = [predict(s) for s in parts]
+                done[name] = predictions
+                p_val, p_few, p_test = predictions[:3]
+                off = lambda p, s, k: float(np.linalg.norm(p[0] - s.xy, axis=1)[s.kind == k].mean()) if (s.kind == k).any() else 20.0
+                typical = [off(p_val, val, 0), off(p_few, val_few, 1), off(p_few, val_few, 2)]
                 fit_seconds = time.time() - t0
-                setting = min(SETTINGS, key=lambda s: score_walks(traces, va, val, p_val, typical, maps, floors, s)[:, 1].mean())
-                chosen[f"{site}/{split}/{name}"] = {**choice, "filter": setting}
-                for suffix, s in (("", None), ("+walk", setting)):
-                    r = score_walks(traces, te, test, p_test, typical, maps, floors, s)
-                    r[:, 0] += 10_000 * (site == "site2")
-                    scores.setdefault((split, name + suffix), []).append(r)
-                    print(f"  {name + suffix:<12} median {np.median(r[:, 1]):5.2f} m  mean {r[:, 1].mean():5.2f}  90% {np.percentile(r[:, 1], 90):5.2f}  floor {r[:, 2].mean():.3f}  ({fit_seconds:.0f}s)", flush=True)
+                both = lambda s: sum(score_walks(traces, va, v, p, typical, maps, floors, s)[:, 1].mean() for v, p in ((val, p_val), (val_few, p_few)))
+                setting = min(SETTINGS, key=both)
+                chosen[f"{site}/{split}/{name}"] = {**choice, "filter": setting, "typical_error": typical}
+                tests = [(split, test, p_test)]
+                if len(parts) > 3:                # and what beacons between Wi-Fi scans are worth
+                    few, p_test_few = parts[3], predictions[3]
+                    w = ~few.no_wifi
+                    tests += [("new-walk, limited Wi-Fi", few, p_test_few),
+                              ("the same, beacons ignored", few.only(w), tuple(a if a is None else a[w] for a in p_test_few))]
+                for label, scans, p in tests:
+                    for suffix, s in (("", None), ("+walk", setting)):
+                        r = score_walks(traces, te, scans, p, typical, maps, floors, s)
+                        r[:, 0] += 10_000 * (site == "site2")
+                        scores.setdefault((label, name + suffix), []).append(r)
+                        print(f"  {label:<26} {name + suffix:<12} median {np.median(r[:, 1]):5.2f} m  mean {r[:, 1].mean():5.2f}  90% {np.percentile(r[:, 1], 90):5.2f}  floor {r[:, 2].mean():.3f}  n={len(r)} ({fit_seconds:.0f}s)", flush=True)
                 np.savez_compressed(out / "predictions" / f"{site}_{split}_{name}.npz", walk=[traces[i].name for i in test.walk], time=test.time,
-                                    xy=p_test[0], sigma=np.full(len(test), typical) if p_test[1] is None else p_test[1], floor=p_test[2], floors=floors)
+                                    xy=p_test[0], sigma=np.asarray(typical)[test.kind] if p_test[1] is None else p_test[1], floor=p_test[2], floors=floors)
     rows = []
     for (split, name), parts in scores.items():
         r = np.concatenate(parts)

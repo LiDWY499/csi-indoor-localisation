@@ -30,7 +30,12 @@ def make_walk(k, floor="F1", day="2019-11-20", seconds=24):
     for when in np.arange(1, seconds, 2.0):
         d = np.linalg.norm(points - t.position(when), axis=1)
         rssi = -40 - 2 * d + rng.normal(0, 2, 12)
-        t.scans.append((when, [f"{floor}-{i}" for i in range(12)], rssi.astype(np.float32), np.ones(12, np.float32)))
+        t.wifi.append((when, [f"{floor}-{i}" for i in range(12)], rssi.astype(np.float32), np.ones(12, np.float32)))
+    # Beacons at the same places, heard every half second and only within 12 m.
+    heard = [(b, f"beacon:{floor}-{i}", -55 - 2.5 * d + rng.normal(0, 2)) for b in np.arange(0, seconds, 0.5)
+             for i, d in enumerate(np.linalg.norm(points - t.position(b), axis=1)) if d < 12]
+    t.beacons = tuple(np.array(c) for c in zip(*heard))
+    t.scans = md.build_scans(t)
     n = int(36 / 0.65)
     t.steps = np.column_stack([np.linspace(0.2, seconds, n), np.ones(n), np.full(n, np.pi / 2 if x1 > x0 else -np.pi / 2)])
     return t
@@ -63,7 +68,7 @@ def test_reading_a_recording(tmp_path):
     assert t.day == "2019-11-24" and t.phone == "P1"
     assert 36 <= len(t.steps) <= 42                                          # 2 steps a second for 20 s
     assert np.allclose(np.degrees(t.steps[2:-2, 2]), 90, atol=1)             # east is 90 degrees from map north
-    (when, names, rssi, age), = t.scans
+    (when, names, rssi, age), = t.wifi and [s for s in t.scans if "aa" in s[1]]
     assert names == ["aa", "beacon:U:1:2:cc"]                                # tab in a network name; minute-old result dropped
     assert rssi.tolist() == [-50, -80] and np.allclose(age, [1.0, 0.5])
     assert np.allclose(plans["site1", "F1"].units[0][1][0], square(36, 8, 40, 12), atol=0.01)
@@ -103,6 +108,36 @@ def test_filter_never_uses_later_signals():
     assert np.allclose(run(xy), run(changed))
 
 
+def test_beacons_fill_the_gaps_when_wifi_stops():
+    t = make_walk(3)
+    few = md.build_scans(t, wifi_limit=2)
+    has_wifi = [any(not n.startswith("beacon:") for n in s[1]) for s in few]
+    assert sum(has_wifi) == 2 and len(few) >= 9                              # the walk lasts 24 s
+    assert max(np.diff([s[0] for s in few])) <= md.WIFI_GAP + 2
+    # A reading never reaches a scan taken before it.
+    late = t.beacons[0] > 12
+    t.beacons = tuple(c[~late] for c in t.beacons)
+    cut = md.build_scans(t, wifi_limit=2)
+    pairs = [(a, b) for a, b in zip(few, cut) if a[0] <= 12]
+    assert pairs and all(a[1] == b[1] and np.allclose(a[2], b[2]) for a, b in pairs)
+
+
+def test_steps_need_a_walking_rhythm():
+    time = np.arange(0, 40, 0.02)
+    size = 9.8 + np.where(time < 10, 3 * np.sin(2 * np.pi * 2 * time), 0)    # walk for 10 s, then stand
+    for bump in (15, 21, 22, 30):                                            # and move the phone now and then
+        size = size + 4 * np.exp(-((time - bump) / 0.1) ** 2)
+    acc = np.column_stack([time, 0 * time, 0 * time, size])
+    steps = md.find_steps(acc, np.column_stack([time, np.zeros((len(time), 3))]))
+    assert 17 <= len(steps) <= 21 and steps[:, 0].max() < 11
+
+
+def test_repeated_recordings_are_used_once():
+    traces = [make_walk(k) for k in range(20)]
+    traces[7].copy_of = traces[3].name
+    assert 7 not in sum(mp.split_walks(traces, "new-walk", 0), [])
+
+
 def test_benchmark_runs_every_model(tmp_path, monkeypatch):
     traces = [make_walk(k, floor=("F1", "F2")[k // 2 % 2]) for k in range(40)]
     plans = {("site1", f): make_plan() for f in ("F1", "F2")}
@@ -110,8 +145,10 @@ def test_benchmark_runs_every_model(tmp_path, monkeypatch):
     monkeypatch.setattr(mp, "SETTINGS", mp.SETTINGS[:2])
     args = mp.build_argparser().parse_args(["--out-dir", str(tmp_path), "--sites", "site1", "--splits", "new-walk", "--epochs", "8",
                                             "--rf-trees", "20", "--jobs", "1", "--bootstrap", "200", "--cpu"])
-    rows = {r["method"]: r for r in mp.run(args)}
+    everything = mp.run(args)
+    rows = {r["method"]: r for r in everything if r["split"] == "new-walk"}
     assert set(rows) == {m + s for m in mp.MODELS for s in ("", "+walk")}
+    assert {r["split"] for r in everything} == {"new-walk", "new-walk, limited Wi-Fi", "the same, beacons ignored"}
     assert rows["knn"]["floor_accuracy"] == 1.0 and rows["knn"]["median_m"] < 5
     assert rows["signal"]["median_m"] < 9                                    # guessing the middle gives about 9 m
 
