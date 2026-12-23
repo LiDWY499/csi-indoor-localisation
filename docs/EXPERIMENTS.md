@@ -26,7 +26,7 @@ csi-indoor-localisation/
 │   ├── transformer_csi_windowed.py
 │   ├── transformer_csi_tuned.py
 │   ├── matched_benchmark.py          all models on one dataset (section 16)
-│   ├── mall_data.py, mall_positioning.py, mall_navigation.py, uji_benchmark.py, csi_extra_datasets.py   (see MALL.md)
+│   ├── mall_data.py, mall_positioning.py, mall_navigation.py, mloc_benchmark.py, uji_benchmark.py, csi_extra_datasets.py   (see MALL.md)
 │   ├── held_out_points.py            locating points left out of training (section 17)
 │   ├── direction_adaptation.py       direction-adaptation experiment (section 14)
 │   └── angle_estimation.py           transmitter angle from antenna phases (section 15)

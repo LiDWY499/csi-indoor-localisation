@@ -20,7 +20,7 @@ The long-term goal is an indoor "GPS" that guides people around a shopping mall.
 | [OpenCSI](https://figshare.com/articles/dataset/openCSI/19596379) | LTE CSI every centimetre along eight lines, recorded by a robot | Yes |
 | [Indoor Location Competition 2.0, full](https://www.microsoft.com/en-us/research/publication/indoor-location-competition-2-0-dataset/) | About 60 GB. The best of 1,170 teams [reached 1.50 m](https://www-users.cse.umn.edu/~fengqian/paper/localization_competition_mobicom23.pdf) under the competition's rules, which are not the ones used here | Next; needs a Kaggle account |
 | [MLoc](https://mloc.umn.edu/), sample | One floor of a third mall: 79 walks from 2020 in the same file format, from [the project's repository](https://github.com/kumius/MLoc) | Yes |
-| MLoc, full | [37 malls](https://feng-qian.github.io/paper/mloc_mobicom22.pdf), about 40 GB | Next |
+| MLoc, full | [37 malls](https://feng-qian.github.io/paper/mloc_mobicom22.pdf), about 40 GB | Next: `src/mloc_benchmark.py`, no results yet |
 
 ## Positioning in the malls
 
@@ -198,6 +198,21 @@ The third mall, after unzipping `downloads/sample.zip` from the MLoc repository:
 python src\mall_data.py --data-dir mloc_sample --out data\mloc.pkl
 python src\mall_positioning.py --cache data\mloc.pkl --out-dir runs\mloc --sites 5d2709d903f801723c32c70f --splits new-walk
 ```
+
+### All 37 malls
+
+`src/mloc_benchmark.py` repeats the test in every MLoc mall. There are no results yet. The dataset is linked as "All 40GB dataset (8GB compressed)" on [the project page](https://kumius.github.io/MLoc/). The page states no licence, so do not share the files. The zip is read directly and does not need unpacking.
+
+```bat
+python src\mloc_benchmark.py inventory --data MLoc.zip --out-dir runs\mloc37
+python src\mloc_benchmark.py run --data MLoc.zip --out-dir runs\mloc37
+python src\mloc_benchmark.py summary --out-dir runs\mloc37
+```
+
+- `inventory` takes a few minutes and shows how many malls, visits and kinds of phone there are. The dataset leaves out phone models, so phones are told apart by the names of their motion sensors. Different models can share those names.
+- `run` trains and tests each mall by itself: new walks, limited Wi-Fi, a later visit (after a break of at least a week) and phones the model never saw, where a mall has enough of them. Malls with other phones come first. Finished malls are kept, so an interrupted run can be repeated with the same command.
+- `summary.md` counts each mall once and resamples malls, so its intervals describe the next mall rather than the next walk.
+- The Random Forest is left out: on new walks it was no better than the other methods in the first two malls, and it is slow on the CPU. Add it with `--models`.
 
 One recording in the first mall's data is an exact copy of another and is used once.
 

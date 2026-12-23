@@ -10,8 +10,9 @@ from __future__ import annotations
 #   hybrid   weighted average of knn and signal positions, with the floor from signal
 # Each can then be followed by a particle filter (+walk), which adds steps, heading and the floor plan.
 #
-# - Whole walks are held out. "new-walk" holds out a random fifth of the walks. "later-visit" trains on
-#   November walks and tests on walks from December, on the floors that were revisited.
+# - Whole walks are held out. "new-walk" holds out a random fifth of the walks. "later-visit" trains on the
+#   first visits and tests on walks at least a week later, on floors surveyed before. "new-phone" trains on
+#   the phone with the most walks and tests on all other phones. A mall without such walks skips the split.
 # - Errors are measured only at waypoints, where the surveyor marked the true position, and each estimate
 #   uses signals received up to that moment (step detection looks at most one second ahead).
 # - Every choice (k, epoch, filter settings) is made on validation walks, never on the test walks.
@@ -23,6 +24,8 @@ import copy
 import csv
 import json
 import time
+from collections import Counter
+from datetime import date
 from pathlib import Path
 from typing import Dict, List, Tuple
 
@@ -37,7 +40,6 @@ from csi_training import get_device, set_seed
 from mall_data import FloorPlan, Trace, build_scans, load_mall
 from matched_benchmark import FOCUS_C, PointBootstrap
 
-LATER = "2019-12-01"
 MODELS = ["knn", "rf", "report", "signal", "hybrid"]      # hybrid needs knn and signal before it
 MIN_RSSI, HISTORY, MAX_SIGNALS, MAX_BEACONS = -100.0, 5, 64, 16
 STRONG_BEACON = -80.0      # dBm
@@ -46,15 +48,37 @@ LIMIT = 4                  # Wi-Fi scans left to a phone that limits scanning
 
 # ---------------------------------------------------------------- splits and scans
 
+GAP_DAYS, MIN_TEST, MIN_FLOOR = 7, 10, 5      # days between visits, walks for a test, training walks on each floor tested
+
+
+# Test walks on floors that the training walks cover, or nothing if there are too few.
+def on_known_floors(traces: List[Trace], rest: List[int], test: List[int]) -> Tuple[List[int], List[int]]:
+    seen = Counter(traces[i].floor for i in rest)
+    test = [i for i in test if seen[traces[i].floor] >= MIN_FLOOR]
+    return (rest, test) if len({traces[i].start for i in test}) >= MIN_TEST else ([], [])
+
+
+# The first day after the longest break of at least a week, if most walks came before it.
+def second_visit(traces: List[Trace]) -> str:
+    days = sorted({t.day for t in traces})
+    gap = lambda a, b: (date.fromisoformat(b) - date.fromisoformat(a)).days
+    breaks = [(gap(a, b), b) for a, b in zip(days, days[1:]) if gap(a, b) >= GAP_DAYS and sum(t.day < b for t in traces) * 2 > len(traces)]
+    return max(breaks)[1] if breaks else ""
+
+
 def split_walks(traces: List[Trace], split: str, seed: int) -> Tuple[List[int], List[int], List[int]]:
     rng = np.random.default_rng(seed)
-    if split == "later-visit":
-        revisited = {t.floor for t in traces if t.day >= LATER}
-        test = [i for i, t in enumerate(traces) if t.day >= LATER]
-        rest = [i for i, t in enumerate(traces) if t.day < LATER]
+    if split in {"later-visit", "new-phone"}:
+        if split == "later-visit":
+            start = second_visit(traces)
+            held = [bool(start) and t.day >= start for t in traces]
+        else:
+            usual = Counter(t.phone for t in traces).most_common(1)[0][0]
+            held = [t.phone not in {usual, "unknown"} for t in traces]
+        everyone = range(len(traces))
+        rest, test = on_known_floors(traces, [i for i in everyone if not held[i]], [i for i in everyone if held[i]])
         if not test:
             return [], [], []
-        assert revisited
     else:
         test, rest = [], []
         for floor in sorted({t.floor for t in traces}):      # a fifth of the walks on every floor
@@ -149,16 +173,18 @@ def fit_knn(train: Scans, val: Scans, n_floors: int, seed: int, args):
     X = train.vectors()
     norm = np.linalg.norm(X, axis=1)
     pools = [np.flatnonzero(train.no_wifi == b) for b in (False, True)]
+    pools = [pool if len(pool) > 40 else np.arange(len(X)) for pool in pools]
+    turned = [X[pool].T for pool in pools]
 
     def predict(scans: Scans, ks: List[int]):
         Q = scans.vectors()
         xy, floor = np.zeros((len(Q), 2)), np.zeros((len(Q), n_floors))
         for b, k in enumerate(ks):
-            pool = pools[b] if len(pools[b]) > k else np.arange(len(X))
+            pool, k = pools[b], min(k, len(X) - 1)
             for rows in np.array_split(np.flatnonzero(scans.no_wifi == bool(b)), len(Q) // 500 + 1):
                 if not len(rows):
                     continue
-                sim = Q[rows] @ X[pool].T / np.maximum(np.linalg.norm(Q[rows], axis=1)[:, None] * norm[pool][None], 1e-6)
+                sim = Q[rows] @ turned[b] / np.maximum(np.linalg.norm(Q[rows], axis=1)[:, None] * norm[pool][None], 1e-6)
                 best = np.argpartition(-sim, k, axis=1)[:, :k]
                 w = np.maximum(np.take_along_axis(sim, best, 1), 1e-3) ** 8
                 w /= w.sum(axis=1, keepdims=True)
@@ -248,7 +274,7 @@ def fit_transformer(kind: str, train: Scans, val: Scans, n_floors: int, seed: in
     # Beacon-only scans are short, so they get batches of their own.
     groups = [torch.from_numpy(np.flatnonzero(train.no_wifi == b)).to(device) for b in (False, True)]
     steps = epochs * sum(-(-len(g) // batch) for g in groups)
-    scheduler = torch.optim.lr_scheduler.OneCycleLR(optimizer, lr, total_steps=steps, pct_start=0.1)
+    scheduler = torch.optim.lr_scheduler.OneCycleLR(optimizer, lr, total_steps=max(steps, 20), pct_start=0.1)      # fails on very short runs
 
     # Output: position, log of the expected error, floor scores.
     def loss_fn(out, rows):
@@ -400,17 +426,25 @@ def run(args) -> List[Dict]:
     ensure_dir(out / "predictions")
     save_json(out / "config.json", vars(args))
     scores: Dict[Tuple[str, str], List[np.ndarray]] = {}
-    chosen = {}
+    chosen, listing = {}, []
     for site in args.sites:
         traces = [t for t in traces_all if t.site == site]
         floors = sorted({t.floor for t in traces})
         maps = {f: WalkableMap(plans[site, f]) for f in floors}
+        offset = 10_000 * args.sites.index(site)         # makes walk numbers unique across malls
+        listing += [(offset + i, site, t.name, t.floor, t.phone, t.day) for i, t in enumerate(traces)]
         for split in args.splits:
             tr, va, te = split_walks(traces, split, args.split_seed)
             if args.development:
                 te = va
             if not te:
                 continue
+            # A plan that shuts out the people who walked there is wrong, so its walls are ignored.
+            for f in floors:
+                truth = [traces[i].waypoints[:, 1:] for i in tr if traces[i].floor == f]
+                if truth and maps[f].allows(np.concatenate(truth)).mean() < 0.8:
+                    print(f"{site} {f}: the floor plan does not fit the walks, so walls are ignored")
+                    maps[f].free[:] = True
             vocab = build_vocab(traces, tr, args.min_walks)
             train = Scans(traces, tr, vocab, floors, views=(None, 0))
             # The same walks as recorded and as a phone with limited Wi-Fi would see them.
@@ -449,7 +483,7 @@ def run(args) -> List[Dict]:
                 for label, scans, p in tests:
                     for suffix, s in (("", None), ("+walk", setting)):
                         r = score_walks(traces, te, scans, p, typical, maps, floors, s)
-                        r[:, 0] += 10_000 * (site == "site2")
+                        r[:, 0] += offset
                         scores.setdefault((label, name + suffix), []).append(r)
                         print(f"  {label:<26} {name + suffix:<12} median {np.median(r[:, 1]):5.2f} m  mean {r[:, 1].mean():5.2f}  90% {np.percentile(r[:, 1], 90):5.2f}  floor {r[:, 2].mean():.3f}  n={len(r)} ({fit_seconds:.0f}s)", flush=True)
                 np.savez_compressed(out / "predictions" / f"{site}_{split}_{name}.npz", walk=[traces[i].name for i in test.walk], time=test.time,
@@ -465,6 +499,10 @@ def run(args) -> List[Dict]:
                      "within_5m": float((r[:, 1] <= 5).mean()), "floor_accuracy": fl, "floor_low": fl_low, "floor_high": fl_high})
         np.save(out / "predictions" / f"scores_{split}_{name}.npy", r)
     save_json(out / "choices.json", chosen)
+    with open(out / "walks.csv", "w", newline="", encoding="utf-8") as f:
+        csv.writer(f).writerows([("walk", "site", "name", "floor", "phone", "day")] + listing)
+    if not rows:
+        raise SystemExit("No split could be made: too few walks")
     with open(out / "summary.csv", "w", newline="", encoding="utf-8") as f:
         w = csv.DictWriter(f, fieldnames=list(rows[0]))
         w.writeheader()
@@ -483,7 +521,7 @@ def build_argparser() -> argparse.ArgumentParser:
     p.add_argument("--cache", help="File made by mall_data.py, or where to save one")
     p.add_argument("--out-dir", required=True)
     p.add_argument("--sites", nargs="+", default=["site1", "site2"])
-    p.add_argument("--splits", nargs="+", choices=["new-walk", "later-visit"], default=["new-walk", "later-visit"])
+    p.add_argument("--splits", nargs="+", choices=["new-walk", "later-visit", "new-phone"], default=["new-walk", "later-visit"])
     p.add_argument("--models", nargs="+", choices=MODELS, default=MODELS)
     p.add_argument("--seed", type=int, default=0)
     p.add_argument("--split-seed", type=int, default=0)

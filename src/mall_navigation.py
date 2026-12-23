@@ -168,10 +168,12 @@ def evaluate(args) -> None:
     traces, plans = load_mall(None, Path(args.cache))
     rng = np.random.default_rng(0)
     rows = []
+    config = Path(args.results) / "config.json"
+    order = json.loads(config.read_text(encoding="utf-8"))["sites"] if config.exists() else ["site1", "site2"]
     for site in args.sites:
         mall, local = Mall(plans, site), [t for t in traces if t.site == site]
         scores = np.load(Path(args.results) / "predictions" / f"scores_{args.split}_{args.method}.npy")
-        scores = scores[(scores[:, 0] >= 10_000) == (site == "site2")]
+        scores = scores[scores[:, 0] // 10_000 == order.index(site)]
         named = {f: [(n, rings) for n, places in mall.shops.items() for g, rings in places if g == f] for f in mall.floors}
         for f, graph in mall.floors.items():
             here = [r for r in scores if local[int(r[0]) % 10_000].floor == f]

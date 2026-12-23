@@ -9,12 +9,13 @@ from __future__ import annotations
 import argparse
 import json
 import pickle
+import sys
 from collections import defaultdict
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from multiprocessing import Pool
 from pathlib import Path
-from typing import Dict, List, Tuple
+from typing import Dict, Iterable, List, Tuple
 
 import numpy as np
 from scipy.ndimage import uniform_filter1d
@@ -37,7 +38,8 @@ class Trace:
     waypoints: np.ndarray          # time, x, y
     scans: List[Tuple[float, List[str], np.ndarray, np.ndarray]] = field(default_factory=list)   # time, ids, RSSI, age
     wifi: List[Tuple[float, List[str], np.ndarray, np.ndarray]] = field(default_factory=list)    # the same, Wi-Fi only
-    beacons: Tuple[np.ndarray, np.ndarray, np.ndarray] = None                                    # time, id, RSSI
+    beacons: Tuple[np.ndarray, np.ndarray, np.ndarray] = None                                    # time, index into beacon_names, RSSI
+    beacon_names: List[str] = field(default_factory=list)                                        # sorted
     copy_of: str = ""              # name of an identical recording earlier in the dataset
     steps: np.ndarray = None       # time, acceleration swing, heading (radians clockwise from map north)
 
@@ -58,7 +60,7 @@ def build_scans(trace: Trace, wifi_limit: int = None) -> List[Tuple[float, List[
         names, place = np.unique(ident[a:b], return_inverse=True)
         n = np.bincount(place, minlength=len(names))
         mean = lambda v: np.bincount(place, weights=v, minlength=len(names)) / np.maximum(n, 1)
-        return names.tolist(), mean(rssi[a:b]), mean(t - when[a:b])
+        return [trace.beacon_names[k] for k in names], mean(rssi[a:b]), mean(t - when[a:b])
 
     scans = []
     for t, names, level, age in wifi:
@@ -105,43 +107,65 @@ def find_steps(acc: np.ndarray, rot: np.ndarray) -> np.ndarray:
     return steps[np.isfinite(steps[:, 0])]
 
 
+def local_day(seconds: float) -> str:
+    return datetime.fromtimestamp(seconds, CHINA).strftime("%Y-%m-%d")
+
+
+# Which phone made a recording: its model, or if that was removed, the names of its motion sensors. Phones
+# with the same sensor names may still be different models.
+def phone_of(header: List[str]) -> str:
+    text = "".join(header)
+    if "Model:" in text:
+        return text.split("Model:")[1].split("\t")[0].strip()
+    sensors = [line.split("\tname:")[1].split("\t")[0].strip() for kind in ("1", "4", "2") for line in header
+               if f"type:{kind}\tname:" in line]
+    return " / ".join(sensors) or "unknown"
+
+
 def read_trace(path: Path) -> Trace:
-    way, acc, rot, wifi, beacons, phone = [], [], [], defaultdict(list), [], "unknown"
     with open(path, encoding="utf-8", errors="replace") as f:
-        for line in f:
-            if line[0] == "#":
-                if "Model:" in line:
-                    phone = line.split("Model:")[1].split("\t")[0].strip()
-                continue
-            a = line.rstrip("\n").split("\t")
-            if len(a) < 4:
-                continue
-            kind = a[1]
-            try:
-                if kind == "TYPE_ACCELEROMETER":
-                    acc.append((int(a[0]), float(a[2]), float(a[3]), float(a[4])))
-                elif kind == "TYPE_ROTATION_VECTOR":
-                    rot.append((int(a[0]), float(a[2]), float(a[3]), float(a[4])))
-                elif kind == "TYPE_WIFI":
-                    # The network name can contain tabs, so read from the end.
-                    wifi[int(a[0])].append((a[-4], float(a[-3]), (int(a[0]) - int(a[-1])) / 1000))
-                elif kind == "TYPE_BEACON":
-                    beacons.append((int(a[0]), f"beacon:{a[2]}:{a[3]}:{a[4]}:{a[8] if len(a) > 8 else ''}", float(a[6])))
-                elif kind == "TYPE_WAYPOINT":
-                    way.append((int(a[0]), float(a[2]), float(a[3])))
-            except (ValueError, IndexError):      # a few lines are cut short
-                continue
+        return parse_trace(f, path.parts[-4], path.parts[-3], path.stem)
+
+
+def parse_trace(lines: Iterable[str], site: str, floor: str, name: str) -> Trace:
+    way, acc, rot, wifi, beacons, header = [], [], [], defaultdict(list), [], []
+    for line in lines:
+        if line[0] == "#":
+            header.append(line)
+            continue
+        a = line.rstrip("\r\n").split("\t")
+        if len(a) < 4:
+            continue
+        kind = a[1]
+        try:
+            if kind == "TYPE_ACCELEROMETER":
+                acc.append((int(a[0]), float(a[2]), float(a[3]), float(a[4])))
+            elif kind == "TYPE_ROTATION_VECTOR":
+                rot.append((int(a[0]), float(a[2]), float(a[3]), float(a[4])))
+            elif kind == "TYPE_WIFI":
+                # The network name can contain tabs, so read from the end.
+                wifi[int(a[0])].append((sys.intern(a[-4]), float(a[-3]), (int(a[0]) - int(a[-1])) / 1000))
+            elif kind == "TYPE_BEACON":
+                beacons.append((int(a[0]), f"beacon:{a[2]}:{a[3]}:{a[4]}:{a[8] if len(a) > 8 else ''}", float(a[6])))
+            elif kind == "TYPE_WAYPOINT":
+                way.append((int(a[0]), float(a[2]), float(a[3])))
+        except (ValueError, IndexError):      # a few lines are cut short
+            continue
+    if len(way) < 2:
+        raise ValueError(f"{site}/{floor}/{name}: fewer than two waypoints")
     way = np.array(sorted(way), dtype=float)
     start = way[0, 0]
     rel = lambda rows: np.array(rows, dtype=float).reshape(-1, 4) - np.array([start, 0, 0, 0]) if rows else np.zeros((0, 4))
     acc, rot = rel(acc) / [1000, 1, 1, 1], rel(rot) / [1000, 1, 1, 1]
     way[:, 0] = (way[:, 0] - start) / 1000
 
-    trace = Trace(path.parts[-4], path.parts[-3], path.stem, phone, datetime.fromtimestamp(start / 1000, CHINA).strftime("%Y-%m-%d"),
+    trace = Trace(site, floor, name, phone_of(header), local_day(start / 1000),
                   start / 1000, way, steps=find_steps(acc, rot))
     beacons.sort()
     b_time = np.array([b[0] for b in beacons], dtype=float)
-    trace.beacons = ((b_time - start) / 1000, np.array([b[1] for b in beacons], dtype=object).astype(str), np.array([b[2] for b in beacons], dtype=float))
+    trace.beacon_names = sorted({b[1] for b in beacons})
+    code = {b: k for k, b in enumerate(trace.beacon_names)}
+    trace.beacons = ((b_time - start) / 1000, np.array([code[b[1]] for b in beacons], dtype=np.int32), np.array([b[2] for b in beacons], dtype=float))
     for t in sorted(wifi):
         seen: Dict[str, Tuple[float, float]] = {}
         for ap, rssi, age in wifi[t]:
@@ -166,8 +190,11 @@ class FloorPlan:
 
 
 def read_floor_plan(folder: Path) -> FloorPlan:
-    size = json.loads((folder / "floor_info.json").read_text(encoding="utf-8"))["map_info"]
-    data = json.loads((folder / "geojson_map.json").read_text(encoding="utf-8"))
+    return parse_floor_plan(*((folder / name).read_text(encoding="utf-8") for name in ("floor_info.json", "geojson_map.json")))
+
+
+def parse_floor_plan(floor_info: str, geojson: str) -> FloorPlan:
+    size, data = json.loads(floor_info)["map_info"], json.loads(geojson)
     features = (data[0] if isinstance(data, list) else data)["features"]
 
     def polygons(geometry):
@@ -182,6 +209,14 @@ def read_floor_plan(folder: Path) -> FloorPlan:
                       for f in features[1:] if f["geometry"]["type"] in {"Polygon", "MultiPolygon"}])
 
 
+# Some recordings appear twice under different names.
+def mark_copies(traces: List[Trace]) -> None:
+    first: Dict[Tuple[str, str, float], str] = {}
+    for t in traces:
+        original = first.setdefault((t.site, t.floor, t.start), t.name)
+        t.copy_of = "" if original == t.name else original
+
+
 def load_mall(root: Path, cache: Path = None, jobs: int = None) -> Tuple[List[Trace], Dict[Tuple[str, str], FloorPlan]]:
     if cache is not None and Path(cache).exists():
         with open(cache, "rb") as f:
@@ -193,10 +228,7 @@ def load_mall(root: Path, cache: Path = None, jobs: int = None) -> Tuple[List[Tr
         raise SystemExit(f"No traces found under {base}. Expected <site>/<floor>/path_data_files/*.txt")
     with Pool(jobs) as pool:
         traces = pool.map(read_trace, files, chunksize=8)
-    first = {}
-    for t in traces:
-        t.copy_of = first.setdefault((t.site, t.floor, t.start), t.name)
-        t.copy_of = "" if t.copy_of == t.name else t.copy_of
+    mark_copies(traces)
     plans = {(p.parent.name, p.name): read_floor_plan(p) for p in sorted({f.parent.parent for f in files})}
     if cache is not None:
         Path(cache).parent.mkdir(parents=True, exist_ok=True)

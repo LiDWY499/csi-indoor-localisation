@@ -34,7 +34,10 @@ def make_walk(k, floor="F1", day="2019-11-20", seconds=24):
     # Beacons at the same places, heard every half second and only within 12 m.
     heard = [(b, f"beacon:{floor}-{i}", -55 - 2.5 * d + rng.normal(0, 2)) for b in np.arange(0, seconds, 0.5)
              for i, d in enumerate(np.linalg.norm(points - t.position(b), axis=1)) if d < 12]
-    t.beacons = tuple(np.array(c) for c in zip(*heard))
+    when, names, rssi = zip(*heard)
+    t.beacon_names, code = np.unique(names, return_inverse=True)
+    t.beacon_names = t.beacon_names.tolist()
+    t.beacons = np.array(when), code, np.array(rssi)
     t.scans = md.build_scans(t)
     n = int(36 / 0.65)
     t.steps = np.column_stack([np.linspace(0.2, seconds, n), np.ones(n), np.full(n, np.pi / 2 if x1 > x0 else -np.pi / 2)])
@@ -75,11 +78,20 @@ def test_reading_a_recording(tmp_path):
 
 
 def test_splits_keep_walks_apart_and_later_visits_for_testing():
-    traces = [make_walk(k, day="2019-12-05" if k >= 16 else "2019-11-20") for k in range(20)]
-    for split in ("new-walk", "later-visit"):
+    traces = [make_walk(k, day="2019-12-05" if k >= 20 else "2019-11-20") for k in range(32)]
+    for k, t in enumerate(traces):
+        t.start = float(k)
+        t.phone = "other" if k >= 18 else "usual"
+    for split in ("new-walk", "later-visit", "new-phone"):
         tr, va, te = mp.split_walks(traces, split, 0)
-        assert sorted(tr + va + te) == list(range(20)) and tr and va and te
-    assert te == [16, 17, 18, 19]
+        assert sorted(tr + va + te) == list(range(32)) and tr and va and te
+        assert split == "new-walk" or te == list(range(20 if split == "later-visit" else 18, 32))
+    traces[-1].floor = "F9"                                                  # a floor without training walks cannot be tested
+    assert 31 not in mp.split_walks(traces, "later-visit", 0)[2]
+    assert mp.split_walks(traces[:25], "later-visit", 0) == ([], [], [])     # five later walks are too few
+    for t in traces:
+        t.day = "2019-11-20" if t.day < "2019-12" else "2019-11-24"
+    assert mp.second_visit(traces) == ""                                     # four days apart is the same visit
 
 
 def test_walking_filter_smooths_noisy_positions():
