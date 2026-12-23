@@ -412,4 +412,4 @@ How to read `summary.md`:
 - `Error at known points` should be low for a trained model. If it is high, the model was not trained enough for its held-out error to mean much.
 - The signal map uses no model. It shows whether points close together on the map have more similar signals than points far apart.
 
-A good result would not rule out effects of recording order: neighbouring points may have been recorded one after another. A poor result would not say why: the signal may change too quickly over the grid spacing, or each recording may carry its own marks.
+A good result would not rule out effects of recording order: neighbouring points may have been recorded one after another. A poor result would not say why: the signal may change too quickly over the grid spacing, or each recording may carry its own marks. Results: [RESULTS.md](RESULTS.md#locating-points-left-out-of-training).

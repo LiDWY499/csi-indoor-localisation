@@ -5,15 +5,17 @@
 
 # Qiang Lab and Meeting Room: matched benchmark
 
-Run on 22 December 2026 with commit `e5ec7f1` and default settings on an NVIDIA RTX 4080. See [EXPERIMENTS.md](EXPERIMENTS.md#16-matched-benchmark-qiang-lab-and-meeting-room) for the commands. Errors are in survey-grid units, not metres.
+Run on 22 December 2026 with commit `e5ec7f1` (benchmark) and `29e2ce6` (equal training packets and held-out points), with default settings on an NVIDIA RTX 4080. See [EXPERIMENTS.md](EXPERIMENTS.md#16-matched-benchmark-qiang-lab-and-meeting-room) sections 16 and 17 for the commands. Errors are in survey-grid units, not metres.
 
 ## Summary
 
 - All six models named the right reference point for 95–99 % of test windows, in the same recordings they were trained on.
-- The results do not show the Transformer to be better than the classical models. No comparison with k-NN, SVM or Random Forest favoured it with a 95 % interval excluding zero. In the Meeting Room, the SVM was ahead on both measures.
+- Trained on the same part of each recording, the Transformer, SVM and Random Forest showed no clear difference in either room. The Transformer was better than k-NN in both.
+- An apparent lead for the SVM and Random Forest in the Meeting Room came from training on packets closer in time to the test packets.
+- No model could usefully locate points left out of training. The best were 3–9 % better than always giving the same central answer, and many were worse.
 - The Transformer was better than the TCN in both rooms, and better than the CNN in the Lab.
 - Packet order did not help any neural model.
-- Wrong answers were rarely near misses. On average they landed 71–95 % as far away as a random guess in the Meeting Room, and 90–106 % in the Lab.
+- Wrong answers on known points were rarely near misses. On average they landed 71–95 % as far away as a random guess in the Meeting Room, and 90–106 % in the Lab.
 - The Transformer's errors were higher than in the submitted report: 0.238 against 0.109 in the Lab, and 0.139 against 0.040 in the Meeting Room.
 
 ## Datasets
@@ -65,12 +67,32 @@ Positive accuracy and negative error mean better than the Transformer. Bold inte
 | CNN | −0.0002 [−0.0130, +0.0118] | +0.0483 [−0.0303, +0.1363] | **−0.0257 [−0.0377, −0.0146]** | **+0.2618 [+0.1240, +0.4076]** |
 | TCN | **−0.0155 [−0.0247, −0.0081]** | **+0.0868 [+0.0431, +0.1415]** | **−0.0227 [−0.0322, −0.0144]** | **+0.2668 [+0.1624, +0.3823]** |
 
-The training data differs between the two groups, in both directions:
-
-- The SVM and Random Forest used at most 200 packets per point. k-NN used all 1,200, and the neural models used 1,080.
-- The neural models set aside the last 10 % of training packets for validation. The classical models trained on them. These packets are the closest in time to the test packets, so this could favour the classical models. The comparison should be repeated without them before calling the SVM better.
+This table is not a fair comparison with the classical models. They also trained on the last 10 % of training packets, which the neural models set aside for validation. The next section removes that difference.
 
 An interval that includes zero does not show that two models are equal.
+
+### Equal training packets
+
+The classical models were trained again without the neural models' validation packets. Those packets are the last of each training recording, so they are the closest in time to the test packets.
+
+| Model | Meeting Room, accuracy | Meeting Room, mean error | Lab, accuracy | Lab, mean error |
+| --- | --- | --- | --- | --- |
+| Transformer | 0.9724 [0.9546, 0.9876] | 0.1393 [0.0578, 0.2401] | 0.9801 [0.9686, 0.9896] | 0.2375 [0.1223, 0.3787] |
+| SVM | 0.9669 [0.9439, 0.9852] | 0.1708 [0.0683, 0.3009] | 0.9719 [0.9566, 0.9845] | 0.3170 [0.1699, 0.4913] |
+| Random Forest | 0.9669 [0.9426, 0.9866] | 0.1813 [0.0617, 0.3309] | 0.9738 [0.9583, 0.9867] | 0.2898 [0.1408, 0.4707] |
+| k-NN | 0.9521 [0.9239, 0.9756] | 0.2699 [0.1324, 0.4306] | 0.9638 [0.9474, 0.9779] | 0.4233 [0.2546, 0.6203] |
+
+Difference from the Transformer (bold: the interval excludes zero):
+
+| Model | Meeting Room, accuracy | Meeting Room, mean error | Lab, accuracy | Lab, mean error |
+| --- | --- | --- | --- | --- |
+| SVM | −0.0056 [−0.0196, +0.0080] | +0.0315 [−0.0373, +0.1100] | −0.0082 [−0.0179, +0.0003] | +0.0795 [−0.0262, +0.1966] |
+| Random Forest | −0.0055 [−0.0247, +0.0121] | +0.0420 [−0.0676, +0.1695] | −0.0063 [−0.0168, +0.0033] | +0.0523 [−0.0781, +0.1875] |
+| k-NN | **−0.0203 [−0.0389, −0.0045]** | **+0.1307 [+0.0349, +0.2480]** | **−0.0163 [−0.0268, −0.0072]** | **+0.1858 [+0.0795, +0.3042]** |
+
+Every classical model got worse in both rooms, by 1.1–2.0 percentage points of accuracy, with every interval excluding zero. The SVM and Random Forest used 200 packets per point both times, so the loss came from which packets they saw, not how many. The signal therefore changes even within one recording, and a model does better on packets recorded soon after its training data. A test on another day would probably be harder still, but that has not been measured.
+
+The SVM and Random Forest used fewer packets (200 per point, against 1,080 for the Transformer and k-NN), and no classical setting was tuned.
 
 ## Packet order
 
@@ -100,10 +122,58 @@ The Transformer was wrong less often in the Lab, but its wrong answers landed fa
 
 If models had learnt how the signal changes across the room, mistakes should tend to fall on neighbouring points. At most 5 % did, where random wrong answers would give about 2 % in the Meeting Room and 1 % in the Lab.
 
-So these scores show that a model can recognise a recording it has seen part of. They do not show that it has learnt where that recording was made. There are two possible reasons, and one recording per point cannot separate them:
+So these scores show that a model can recognise a recording it has seen part of. They do not show that it has learnt where that recording was made. The next test checks this directly.
 
-- Wi-Fi signals change over a few centimetres, so neighbouring points may share little.
+## Locating points left out of training
+
+A fifth of the reference points were left out at a time, and each model placed them using the rest. Every point was left out once. Most of its neighbours stayed in training, which is the easy case. One seed.
+
+Mean error at held-out points, with the difference from the best constant answer (bold: the interval excludes zero). "Fully trained" is the last epoch instead of the one chosen on validation points.
+
+| Method | Meeting Room | Difference | Lab | Difference |
+| --- | --- | --- | --- | --- |
+| Constant answer | 5.257 | – | 8.499 | – |
+| Nearest training point (best case) | 1.005 | – | 1.008 | – |
+| Random Forest | 4.792 | **−0.465 [−0.737, −0.188]** | 8.020 | **−0.479 [−0.743, −0.217]** |
+| k-NN | 4.917 | **−0.340 [−0.601, −0.069]** | 8.204 | **−0.295 [−0.513, −0.077]** |
+| CNN, coordinates | 4.781 | **−0.476 [−0.823, −0.130]** | 8.065 | **−0.434 [−0.816, −0.065]** |
+| CNN, coordinates, fully trained | 4.827 | **−0.430 [−0.759, −0.100]** | 8.148 | −0.351 [−0.716, +0.012] |
+| CNN, classes | 5.292 | +0.036 [−0.339, +0.425] | 8.940 | **+0.440 [+0.021, +0.867]** |
+| CNN, classes, fully trained | 5.551 | +0.295 [−0.158, +0.736] | 9.666 | **+1.166 [+0.665, +1.666]** |
+| TCN, classes | 5.781 | **+0.524 [+0.101, +0.944]** | 9.240 | **+0.740 [+0.333, +1.124]** |
+| TCN, classes, fully trained | 5.986 | **+0.729 [+0.287, +1.200]** | 10.352 | **+1.852 [+1.297, +2.373]** |
+| TCN, coordinates | 5.629 | +0.372 [−0.098, +0.847] | 10.397 | **+1.898 [+1.403, +2.384]** |
+| TCN, coordinates, fully trained | 5.278 | +0.021 [−0.425, +0.491] | 9.552 | **+1.053 [+0.511, +1.562]** |
+| Transformer, classes | 5.085 | −0.172 [−0.475, +0.129] | 8.918 | **+0.419 [+0.083, +0.741]** |
+| Transformer, classes, fully trained | 5.168 | −0.089 [−0.393, +0.213] | 8.851 | **+0.351 [+0.007, +0.677]** |
+| Transformer, coordinates | 5.048 | −0.209 [−0.592, +0.186] | 9.471 | **+0.972 [+0.488, +1.450]** |
+| Transformer, coordinates, fully trained | 5.060 | −0.197 [−0.580, +0.188] | 9.576 | **+1.077 [+0.592, +1.528]** |
+
+- **The classifiers recognise points but do not locate new ones.** Fully trained, their mean error at known points was 0.09–0.10 in the Meeting Room and 0.23–0.27 in the Lab. At held-out points none beat a constant answer. Too little training does not explain this.
+- **There is a weak trace of position.** The Random Forest, k-NN and the coordinate CNN beat the constant answer in both rooms, by 5–9 % in the Meeting Room and 3–6 % in the Lab. They were still about 4.8 and 8.1 grid units off, with the nearest training point about 1 away.
+- **The Transformer did not beat the constant answer in either room**, and was worse than it in the Lab.
+- In the Lab, the fully trained coordinate models still had errors of 0.9–1.3 at known points, so their held-out results are weaker evidence.
+
+### Nearby points do not have similar signals
+
+This check uses no model. It compares the average amplitudes of every pair of points (average pair = 1).
+
+| Map distance | Meeting Room | Lab |
+| --- | --- | --- |
+| 0 to 1 | 0.969 | 0.956 |
+| 1 to 2 | 0.969 | 0.981 |
+| 2 to 4 | 0.982 | 0.993 |
+| 4 to 8 | 0.992 | 0.996 |
+| over 8 | 1.020 | 1.003 |
+
+Signals at neighbouring points were only 3–4 % more alike than those of an average pair. The correlation between map distance and signal difference was 0.056 in the Meeting Room (p = 0.013) and 0.015 in the Lab (p = 0.225). With so little spatial pattern in the average amplitudes, there is little for a model to use at a new point.
+
+Two explanations fit, and one recording per point cannot separate them:
+
+- Wi-Fi signals change over a few centimetres, so points a grid step apart may share little.
 - Each recording may carry its own marks, such as receiver gain, that have nothing to do with position.
+
+Neighbouring points may also have been recorded one after another, so even the small gains could reflect time as well as place. The intervals are not adjusted for the number of methods.
 
 ## Comparison with the submitted report
 
@@ -114,11 +184,11 @@ So these scores show that a model can recognise a recording it has seen part of.
 
 Both reported figures are lower than every seed of the re-run. Several things changed: the report chose its configuration by test error and validated on random windows, and data preparation has since been corrected. This run does not show how much each contributed. The re-run uses the report's chosen configuration, so any advantage from choosing it on the test data remains.
 
-## What would settle it
+## What this means
 
-- Repeat the classical models without the validation packets.
-- Hold out whole reference points and measure how close the predictions land. This needs no new data and tests directly whether the models learn position.
-- Record every point again on another day and test on that session.
+On this data the models do fingerprint recognition: they pick out a place they have a recording of, from the same session. That works for 95–99 % of windows. The results do not support locating a receiver between or beyond the surveyed points, or on another day.
+
+More models on these recordings are unlikely to change that. The next step is new data: every point recorded again in a later session, with that session held out for testing, and some points recorded more closely together to show how fast the signal changes with distance.
 
 # Figshare: unseen transmitter direction
 

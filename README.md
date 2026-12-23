@@ -32,7 +32,9 @@ These figures come from the submitted project report. Re-runs with the corrected
 
 **Model selection.** The tuning script used for the report ranked Transformer configurations by test error, and validated on windows drawn at random from the same recordings as training. Choosing a configuration by its test error makes that test error optimistic, and a random validation split sits next to near-identical training windows, so it says little about which checkpoint or configuration generalises. The scripts now rank by validation results only and, by default, validate on the last part of each recording (see [experiment instructions](docs/EXPERIMENTS.md#model-selection-and-validation)).
 
-**Re-run on the Qiang data.** With the corrected scripts and five seeds, the same Transformer configuration gave mean errors of 0.238 grid units in the Lab and 0.139 in the Meeting Room, with 98.0 % and 97.2 % of windows classified correctly. It was not shown to be better than k-NN, SVM or Random Forest, and the SVM was ahead in the Meeting Room, although the classical models could also train on packets closer in time to the test set. Shuffling the packets in each window made no neural model worse, so none of them gained from packet order. Wrong answers were rarely near the true point. High accuracy here shows that a recording can be recognised, not that position has been learnt. See [the full results](docs/RESULTS.md#qiang-lab-and-meeting-room-matched-benchmark).
+**Re-run on the Qiang data.** With the corrected scripts and five seeds, the same Transformer configuration gave mean errors of 0.238 grid units in the Lab and 0.139 in the Meeting Room, with 98.0 % and 97.2 % of windows classified correctly. Trained on the same part of each recording, the Transformer, SVM and Random Forest showed no clear difference, and the Transformer was better than k-NN. Shuffling the packets in each window made no neural model worse, so none of them gained from packet order.
+
+**Recognising is not locating.** When whole reference points were left out of training, the best models were only 3–9 % better than always giving the same central answer, and the Transformer did not beat it in either room. Neighbouring points had almost as different signals as distant ones. The high accuracy shows that a model can recognise a recording from the same session, not that it can find a new position. See [the full results](docs/RESULTS.md#qiang-lab-and-meeting-room-matched-benchmark).
 
 **The key finding:** strong performance on matched train/test conditions did not establish robustness to a new transmitter direction. The Figshare transfer result shows essentially no transfer: with distances of 1–5 m, a uniform random guess has a mean error of 1.6 m and always answering 3 m has 1.2 m, against 1.686 m for the Transformer.
 
@@ -84,13 +86,13 @@ The tests build small synthetic datasets, so no download is needed. They cover d
 - `src/`: data preparation, baselines and neural model scripts. `csi_common.py` and `csi_training.py` hold the helpers the scripts share.
 - `tests/`: tests on synthetic data.
 - `docs/EXPERIMENTS.md`: experimental workflow and command lines.
-- `docs/RESULTS.md`: results of the Qiang benchmark, direction-adaptation and angle-estimation experiments.
+- `docs/RESULTS.md`: results of the Qiang benchmark, held-out-point, direction-adaptation and angle-estimation experiments.
 - `docs/MODELS.md`: what each model does in the code, and the published work it builds on.
 - `requirements.txt`: original dependency list.
 
 ## Limitations and next steps
 
-- Run two further tests on the Qiang data. The scripts exist; there are no results yet. One keeps the classical models off the validation packets (`src/matched_benchmark.py --no-val-classical`). The other holds out whole reference points, to test whether models learn position or only recognise recordings (`src/held_out_points.py`).
+- Record every Qiang-style reference point again in a later session, and hold that session out for testing. The models did not usefully locate points without a recording, so more models on the same data are unlikely to help.
 - Confirm the Qiang grid spacing before quoting any Qiang error in metres.
 - The Qiang test split is the last 20 % of packets at each reference point, from the same session as training. Validate generalisation using capture/session-separated splits and unseen environments.
 - Pin dependency versions.
