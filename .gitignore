@@ -13,3 +13,4 @@ figshare_intel5300/
 *.mat
 .DS_Store
 .pytest_cache/
+demo/mall.json

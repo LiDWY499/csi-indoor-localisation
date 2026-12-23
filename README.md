@@ -18,6 +18,10 @@ GPS is unreliable indoors. Wi-Fi Channel State Information (CSI) captures signal
 - A direction-adaptation experiment comparing source-only training with feature standardisation, CORAL, AdaBN, domain-adversarial training (DANN) and few-shot fine-tuning on the same held-out target data.
 - Transmitter-angle estimation from antenna phase differences, calibrated at one direction and tested at the other.
 
+## Towards mall navigation
+
+The long-term goal is an indoor "GPS" for shopping malls. Tests on four more public datasets showed that CSI fingerprints do not suit it: they changed within minutes on one, and needed survey points about 2 cm apart on another. Ordinary phone signals do much better. On held-out walks in two real malls, Wi-Fi and Bluetooth strength with step tracking gave a median error of 4.9 m, the right floor 98.7 % of the time and the right direction to a shop 85 % of the time. A phone different from the one used in the survey did much worse, and that is the main open problem. See [the mall results](docs/MALL.md), which also explain how to run the interactive demo.
+
 ## Reported results
 
 These figures come from the submitted project report. Re-runs with the corrected scripts gave higher Qiang errors; see below.
@@ -87,12 +91,14 @@ The tests build small synthetic datasets, so no download is needed. They cover d
 - `tests/`: tests on synthetic data.
 - `docs/EXPERIMENTS.md`: experimental workflow and command lines.
 - `docs/RESULTS.md`: results of the Qiang benchmark, held-out-point, direction-adaptation and angle-estimation experiments.
+- `docs/MALL.md`: other public datasets, positioning and directions in two real malls, and the demo.
 - `docs/MODELS.md`: what each model does in the code, and the published work it builds on.
 - `requirements.txt`: original dependency list.
 
 ## Limitations and next steps
 
 - Record every Qiang-style reference point again in a later session, and hold that session out for testing. The models did not usefully locate points without a recording, so more models on the same data are unlikely to help.
+- For mall navigation, make step tracking safe when Wi-Fi scans are rare, and test more phones and malls (see `docs/MALL.md`).
 - Confirm the Qiang grid spacing before quoting any Qiang error in metres.
 - The Qiang test split is the last 20 % of packets at each reference point, from the same session as training. Validate generalisation using capture/session-separated splits and unseen environments.
 - Pin dependency versions.

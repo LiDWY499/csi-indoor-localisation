@@ -1,0 +1,433 @@
+from __future__ import annotations
+
+# Position a phone in a shopping mall, and test it the way a navigation app would be used.
+#
+# Models estimate floor and position from Wi-Fi and beacon signals:
+#   knn      weighted k-nearest neighbours over past scans
+#   rf       Random Forest
+#   report   the report's Transformer ("Focus C") over the last five scans, with a coordinate output
+#   signal   a Transformer that reads a scan as a set of signals, so it copes with any number of access points
+#   hybrid   weighted average of knn and signal positions, with the floor from signal
+# Each can then be followed by a particle filter (+walk), which adds steps, heading and the floor plan.
+#
+# - Whole walks are held out. "new-walk" holds out a random fifth of the walks. "later-visit" trains on
+#   November walks and tests on walks from December, on the floors that were revisited.
+# - Errors are measured only at waypoints, where the surveyor marked the true position, and each estimate
+#   uses signals received up to that moment (step detection looks at most one second ahead).
+# - Every choice (k, epoch, filter settings) is made on validation walks, never on the test walks.
+import argparse
+import csv
+import json
+import time
+from pathlib import Path
+from typing import Dict, List, Tuple
+
+import numpy as np
+import torch
+import torch.nn as nn
+import torch.nn.functional as F
+
+import transformer_csi_tuned as report_transformer
+from csi_common import ensure_dir, save_json
+from csi_training import get_device, set_seed
+from mall_data import FloorPlan, Trace, load_mall
+from matched_benchmark import FOCUS_C, PointBootstrap
+
+LATER = "2019-12-01"
+MODELS = ["knn", "rf", "report", "signal", "hybrid"]      # hybrid needs knn and signal before it
+MIN_RSSI, HISTORY, MAX_SIGNALS = -100.0, 5, 80
+
+
+# ---------------------------------------------------------------- splits and scans
+
+def split_walks(traces: List[Trace], split: str, seed: int) -> Tuple[List[int], List[int], List[int]]:
+    rng = np.random.default_rng(seed)
+    if split == "later-visit":
+        revisited = {t.floor for t in traces if t.day >= LATER}
+        test = [i for i, t in enumerate(traces) if t.day >= LATER]
+        rest = [i for i, t in enumerate(traces) if t.day < LATER]
+        if not test:
+            return [], [], []
+        assert revisited
+    else:
+        test, rest = [], []
+        for floor in sorted({t.floor for t in traces}):      # a fifth of the walks on every floor
+            ids = rng.permutation([i for i, t in enumerate(traces) if t.floor == floor])
+            n = max(1, round(len(ids) / 5))
+            test += ids[:n].tolist()
+            rest += ids[n:].tolist()
+    rest = rng.permutation(rest).tolist()
+    n_val = max(1, round(len(rest) / 8))
+    return sorted(rest[n_val:]), sorted(rest[:n_val]), sorted(test)
+
+
+class Scans:
+    """All scans of some walks: signal lists, true position, true floor, and which walk each belongs to."""
+
+    def __init__(self, traces: List[Trace], ids: List[int], vocab: Dict[str, int], floors: List[str]):
+        self.walk, self.time, self.xy, self.floor, signals = [], [], [], [], []
+        for i in ids:
+            t = traces[i]
+            for when, names, rssi, age in t.scans:
+                known = [(vocab[a], r, g) for a, r, g in zip(names, rssi, age) if a in vocab]
+                signals.append(np.array(sorted(known, key=lambda k: -k[1]), dtype=np.float32).reshape(-1, 3))
+                self.walk.append(i)
+                self.time.append(when)
+                self.xy.append(t.position(when))
+                self.floor.append(floors.index(t.floor))
+        self.walk, self.time = np.array(self.walk), np.array(self.time)
+        self.xy, self.floor = np.array(self.xy, dtype=np.float32), np.array(self.floor)
+        self.signals, self.n_signals = signals, len(vocab)
+
+    def __len__(self):
+        return len(self.walk)
+
+    # One row per scan, one column per signal source, 0 = not heard.
+    def vectors(self) -> np.ndarray:
+        X = np.zeros((len(self), self.n_signals), dtype=np.float32)
+        for row, s in zip(X, self.signals):
+            row[s[:, 0].astype(int)] = np.clip((s[:, 1] - MIN_RSSI) / 70, 0.01, 1.2)
+        return X
+
+    # For each scan, the rows of the last HISTORY scans of the same walk (the first scan is repeated).
+    def history(self) -> np.ndarray:
+        first = np.zeros(len(self), dtype=int)
+        for i in range(1, len(self)):
+            first[i] = first[i - 1] if self.walk[i] == self.walk[i - 1] else i
+        return np.stack([np.maximum(np.arange(len(self)) - back, first) for back in range(HISTORY - 1, -1, -1)], axis=1)
+
+    # The strongest signals of each scan: id (0 = padding), and RSSI and age scaled to about 1.
+    def tokens(self) -> Tuple[np.ndarray, np.ndarray]:
+        ids, values = np.zeros((len(self), MAX_SIGNALS), dtype=np.int64), np.zeros((len(self), MAX_SIGNALS, 2), dtype=np.float32)
+        for i, s in enumerate(self.signals):
+            s = s[:MAX_SIGNALS]
+            ids[i, :len(s)] = s[:, 0] + 1
+            values[i, :len(s), 0], values[i, :len(s), 1] = (s[:, 1] + 75) / 15, s[:, 2] / 5
+        return ids, values
+
+
+# Signal sources heard in at least `min_walks` training walks. Phones' personal hotspots come and go.
+def build_vocab(traces: List[Trace], ids: List[int], min_walks: int) -> Dict[str, int]:
+    count: Dict[str, int] = {}
+    for i in ids:
+        for a in {a for scan in traces[i].scans for a in scan[1]}:
+            count[a] = count.get(a, 0) + 1
+    return {a: k for k, a in enumerate(sorted(a for a, n in count.items() if n >= min_walks))}
+
+
+# ---------------------------------------------------------------- models
+# Each returns, for every scan: position, expected error in metres, and floor probabilities.
+
+def fit_knn(train: Scans, val: Scans, n_floors: int, seed: int, args):
+    X = train.vectors()
+    norm = np.linalg.norm(X, axis=1)
+
+    def predict(scans: Scans, k: int):
+        Q = scans.vectors()
+        xy, floor = np.zeros((len(Q), 2)), np.zeros((len(Q), n_floors))
+        for a in range(0, len(Q), 500):
+            q = Q[a:a + 500]
+            sim = q @ X.T / np.maximum(np.linalg.norm(q, axis=1)[:, None] * norm[None], 1e-6)
+            near = np.argpartition(-sim, k, axis=1)[:, :k]
+            w = np.maximum(np.take_along_axis(sim, near, 1), 1e-3) ** 8
+            w /= w.sum(axis=1, keepdims=True)
+            for f in range(n_floors):
+                floor[a:a + 500, f] = (w * (train.floor[near] == f)).sum(axis=1)
+            on = w * (train.floor[near] == floor[a:a + 500].argmax(axis=1)[:, None])      # average on one floor only
+            xy[a:a + 500] = (train.xy[near] * on[:, :, None]).sum(axis=1) / on.sum(axis=1, keepdims=True)
+        return xy, None, floor
+
+    k = min((3, 5, 10, 20, 40), key=lambda k: np.linalg.norm(predict(val, k)[0] - val.xy, axis=1).mean())
+    return (lambda s: predict(s, k)), {"k": k}
+
+
+def fit_rf(train: Scans, val: Scans, n_floors: int, seed: int, args):
+    from sklearn.ensemble import ExtraTreesClassifier, RandomForestRegressor
+    X = train.vectors()
+    where = RandomForestRegressor(args.rf_trees, max_features=0.05, n_jobs=args.jobs, random_state=seed).fit(X, train.xy)
+    which = ExtraTreesClassifier(args.rf_trees, n_jobs=args.jobs, random_state=seed).fit(X, train.floor)
+
+    def predict(scans: Scans):
+        Q, floor = scans.vectors(), np.zeros((len(scans), n_floors))
+        floor[:, which.classes_] = which.predict_proba(Q)
+        return where.predict(Q), None, floor
+
+    return predict, {}
+
+
+class SignalTransformer(nn.Module):
+    """Reads a scan as a set of signals. Each signal is an access-point embedding plus its strength and age."""
+
+    def __init__(self, n_signals: int, n_floors: int, d_model: int = 128, layers: int = 2, heads: int = 4, dropout: float = 0.1):
+        super().__init__()
+        self.source = nn.Embedding(n_signals + 1, d_model, padding_idx=0)
+        self.level = nn.Sequential(nn.Linear(2, d_model), nn.GELU(), nn.Linear(d_model, 2 * d_model))
+        self.summary = nn.Parameter(torch.randn(1, 1, d_model) * 0.02)
+        block = nn.TransformerEncoderLayer(d_model, heads, 2 * d_model, dropout, activation="gelu", batch_first=True, norm_first=True)
+        self.encoder = nn.TransformerEncoder(block, layers, enable_nested_tensor=False)
+        self.norm = nn.LayerNorm(d_model)
+        self.head = nn.Linear(d_model, 3 + n_floors)
+
+    def forward(self, ids: torch.Tensor, values: torch.Tensor) -> torch.Tensor:
+        scale, shift = self.level(values).chunk(2, dim=-1)
+        x = self.source(ids) * (1 + scale) + shift             # signal strength changes what the source says
+        x = torch.cat([self.summary.expand(len(x), -1, -1), x], dim=1)
+        hidden = torch.cat([torch.zeros_like(ids[:, :1], dtype=torch.bool), ids == 0], dim=1)
+        return self.head(self.norm(self.encoder(x, src_key_padding_mask=hidden)[:, 0]))
+
+
+# Hide signals at random and shift their strength, as other phones, crowds and replaced access points do.
+def disturb(ids: torch.Tensor, values: torch.Tensor) -> Tuple[torch.Tensor, torch.Tensor]:
+    drop = torch.rand_like(values[:, :, 0]) < torch.rand(len(ids), 1, device=ids.device) * 0.5
+    drop[:, 0] = False
+    values = values.clone()
+    values[:, :, 0] += torch.randn(len(ids), 1, device=ids.device) * 0.2 + torch.randn_like(values[:, :, 0]) * 0.2
+    return ids.masked_fill(drop, 0), values
+
+
+def fit_transformer(kind: str, train: Scans, val: Scans, n_floors: int, seed: int, args):
+    device = get_device(args.cpu)
+    set_seed(seed)
+    centre, spread = train.xy.mean(axis=0), train.xy.std()
+
+    def inputs(scans: Scans):
+        if kind == "signal":
+            return tuple(torch.from_numpy(a).to(device) for a in scans.tokens())
+        return torch.from_numpy(scans.vectors()).to(device), torch.from_numpy(scans.history()).to(device)
+
+    if kind == "signal":
+        model, lr, decay, batch, epochs = SignalTransformer(train.n_signals, n_floors), 1e-3, 1e-2, 64, args.epochs or 40
+        call = lambda data, rows, training: model(*(disturb if training else lambda *a: a)(data[0][rows], data[1][rows]))
+    else:
+        model = report_transformer.build_model({**FOCUS_C, "input_dim": train.n_signals, "window_size": HISTORY, "num_classes": 3 + n_floors})
+        lr, decay, batch, epochs = FOCUS_C["lr"], FOCUS_C["weight_decay"], FOCUS_C["batch_size"], args.epochs or 40
+        call = lambda data, rows, training: model(data[0][data[1][rows]])
+    model.to(device)
+    data, data_val = inputs(train), inputs(val)
+    xy = torch.from_numpy((train.xy - centre) / spread).float().to(device)
+    floor = torch.from_numpy(train.floor).to(device)
+    optimizer = torch.optim.AdamW(model.parameters(), lr=lr, weight_decay=decay)
+    steps = epochs * -(-len(train) // batch)
+    scheduler = torch.optim.lr_scheduler.OneCycleLR(optimizer, lr, total_steps=steps, pct_start=0.1)
+
+    # Output: position, log of the expected error, floor scores.
+    def loss_fn(out, rows):
+        error = (out[:, :2] - xy[rows]).pow(2).sum(dim=1).add(1e-6).sqrt()
+        log_b = out[:, 2].clamp(-5, 3)
+        return (error * torch.exp(-log_b) + 2 * log_b).mean() + F.cross_entropy(out[:, 3:], floor[rows], label_smoothing=0.02)
+
+    @torch.no_grad()
+    def evaluate(data, n):
+        model.eval()
+        out = torch.cat([call(data, torch.arange(a, min(a + 512, n), device=device), False) for a in range(0, n, 512)])
+        return (out[:, :2].cpu().numpy() * spread + centre, 2 * np.exp(out[:, 2].clamp(-5, 3).cpu().numpy()) * spread,
+                torch.softmax(out[:, 3:], dim=1).cpu().numpy())
+
+    best, history = (np.inf, 0, None), []
+    for epoch in range(1, epochs + 1):
+        model.train()
+        for rows in torch.randperm(len(train), device=device).split(batch):
+            loss = loss_fn(call(data, rows, True), rows)
+            optimizer.zero_grad(set_to_none=True)
+            loss.backward()
+            nn.utils.clip_grad_norm_(model.parameters(), 1.0)
+            optimizer.step()
+            scheduler.step()
+        pred, _, prob = evaluate(data_val, len(val))
+        score = float(np.linalg.norm(pred - val.xy, axis=1).mean() + 15 * (prob.argmax(1) != val.floor).mean())
+        history.append(round(score, 3))
+        if score < best[0]:
+            best = score, epoch, {k: v.detach().clone() for k, v in model.state_dict().items()}
+    model.load_state_dict(best[2])
+    return (lambda s: evaluate(inputs(s), len(s))), {"epoch": best[1], "validation_score_by_epoch": history}
+
+
+def fit(name: str, *data):
+    return {"knn": fit_knn, "rf": fit_rf}[name](*data) if name in {"knn", "rf"} else fit_transformer(name, *data)
+
+
+# ---------------------------------------------------------------- walking filter
+
+class WalkableMap:
+    """Half-metre grid of where people can walk: inside the floor outline and outside shops."""
+
+    def __init__(self, plan: FloorPlan, cell: float = 0.5):
+        from matplotlib.path import Path as Shape
+        self.cell = cell
+        self.nx, self.ny = int(np.ceil(plan.width / cell)) + 1, int(np.ceil(plan.height / cell)) + 1
+        gx, gy = np.meshgrid((np.arange(self.nx) + 0.5) * cell, (np.arange(self.ny) + 0.5) * cell, indexing="ij")
+        points = np.column_stack([gx.ravel(), gy.ravel()])
+
+        def inside(ring):                      # only cells in the shape's bounding box need checking
+            near = np.flatnonzero(np.all((points >= ring.min(axis=0)) & (points <= ring.max(axis=0)), axis=1))
+            out = np.zeros(len(points), dtype=bool)
+            out[near] = Shape(ring).contains_points(points[near])
+            return out
+
+        free = np.any([inside(r) for r in plan.outline], axis=0)
+        for ring in plan.holes + [r for _, rings in plan.units for r in rings]:
+            free &= ~inside(ring)
+        self.free = free.reshape(self.nx, self.ny)
+
+    def allows(self, xy: np.ndarray) -> np.ndarray:
+        i, j = np.floor(xy[:, 0] / self.cell).astype(int), np.floor(xy[:, 1] / self.cell).astype(int)
+        ok = (i >= 0) & (j >= 0) & (i < self.nx) & (j < self.ny)
+        ok[ok] = self.free[i[ok], j[ok]]
+        return ok
+
+
+STEP = 0.65      # metres; close to the usual step in the training walks, and each particle can correct it
+
+
+# Follow one walk. Particles move with each step and are re-weighted by each signal estimate. Returns the
+# position at each requested time, using only what came before it.
+def follow_walk(trace: Trace, when: np.ndarray, xy: np.ndarray, sigma: np.ndarray, maps: Dict[str, WalkableMap], floors: List[str],
+                floor_prob: np.ndarray, ask: np.ndarray, setting: Dict, n: int = 500, seed: int = 0) -> Tuple[np.ndarray, np.ndarray]:
+    rng = np.random.default_rng(seed)
+    out, out_floor = np.full((len(ask), 2), np.nan), np.full(len(ask), -1)
+    events = sorted([(t, 1, i) for i, t in enumerate(when)] + [(s[0], 0, i) for i, s in enumerate(trace.steps)] + [(t, 2, i) for i, t in enumerate(ask)])
+    p, floor_score = None, np.zeros(len(floors))
+    for t, kind, i in events:
+        if kind == 1:
+            floor_score += np.log(floor_prob[i] + 0.02)
+            if p is None:
+                p = xy[i] + rng.normal(0, sigma[i] / 1.5, (n, 2))
+                turn, length, w = rng.normal(0, 0.2, n), STEP * rng.normal(1, 0.12, n), np.full(n, 1 / n)
+                continue
+            distance = np.linalg.norm(p - xy[i], axis=1)
+            w = w * np.exp(-setting["trust"] * 2 * distance / sigma[i]) + 1e-300
+            w /= w.sum()
+            if 1 / (w ** 2).sum() < n / 2:
+                pick = np.searchsorted(np.cumsum(w), (rng.random() + np.arange(n)) / n).clip(max=n - 1)
+                p, turn, length, w = p[pick] + rng.normal(0, 0.15, (n, 2)), turn[pick] + rng.normal(0, 0.02, n), length[pick], np.full(n, 1 / n)
+        elif kind == 0 and p is not None:
+            angle = trace.steps[i, 2] + turn + rng.normal(0, 0.1, n)
+            moved = p + length[:, None] * np.column_stack([np.sin(angle), np.cos(angle)]) + rng.normal(0, setting["drift"], (n, 2))
+            if setting["walls"]:
+                area = maps[floors[int(floor_score.argmax())]]
+                hit = ~area.allows(moved) & area.allows(p)
+                w = np.where(hit, w * 0.05, w)      # walking into a shop is unlikely, not impossible
+                w /= w.sum()
+            p = moved
+        elif kind == 2 and p is not None:
+            out[i], out_floor[i] = (p * w[:, None]).sum(axis=0), floor_score.argmax()
+    return out, out_floor
+
+
+SETTINGS = [{"trust": a, "drift": b, "walls": c} for a in (0.15, 0.4, 1.0) for b in (0.1, 0.3, 0.6) for c in (False, True)]
+
+
+# ---------------------------------------------------------------- scoring at waypoints
+
+def score_walks(traces, ids, scans: Scans, prediction, sigma_default: float, maps, floors, setting=None, seed: int = 0):
+    xy, sigma, prob = prediction
+    sigma = np.full(len(xy), sigma_default) if sigma is None else sigma
+    rows = []
+    for i in ids:
+        t, mine = traces[i], np.flatnonzero(scans.walk == i)
+        if not len(mine):
+            continue
+        ask = t.waypoints[:, 0]
+        if setting is None:                            # the latest scan so far
+            last = np.searchsorted(scans.time[mine], ask, side="right") - 1
+            ok = last >= 0
+            est, fl = np.full((len(ask), 2), np.nan), np.full(len(ask), -1)
+            est[ok], fl[ok] = xy[mine[last[ok]]], prob[mine[last[ok]]].argmax(axis=1)
+        else:
+            est, fl = follow_walk(t, scans.time[mine], xy[mine], sigma[mine], maps, floors, prob[mine], ask, setting, seed=seed)
+        ok = np.isfinite(est[:, 0])                    # nothing can be said before the first scan
+        rows.append(np.column_stack([np.full(ok.sum(), i), np.linalg.norm(est - t.waypoints[:, 1:], axis=1)[ok], fl[ok] == floors.index(t.floor), est[ok], ask[ok]]))
+    return np.concatenate(rows)
+
+
+def mix(done: Dict, part: int, share: float):
+    knn, signal = done["knn"][part], done["signal"][part]
+    return share * knn[0] + (1 - share) * signal[0], None, signal[2]
+
+
+def run(args) -> List[Dict]:
+    traces_all, plans = load_mall(Path(args.data_dir) if args.data_dir else None, Path(args.cache) if args.cache else None)
+    out = Path(args.out_dir)
+    ensure_dir(out / "predictions")
+    save_json(out / "config.json", vars(args))
+    scores: Dict[Tuple[str, str], List[np.ndarray]] = {}
+    chosen = {}
+    for site in args.sites:
+        traces = [t for t in traces_all if t.site == site]
+        floors = sorted({t.floor for t in traces})
+        maps = {f: WalkableMap(plans[site, f]) for f in floors}
+        for split in args.splits:
+            tr, va, te = split_walks(traces, split, args.split_seed)
+            if args.development:
+                te = va
+            if not te:
+                continue
+            vocab = build_vocab(traces, tr, args.min_walks)
+            train, val, test = (Scans(traces, ids, vocab, floors) for ids in (tr, va, te))
+            print(f"\n{site} {split}: walks {len(tr)}/{len(va)}/{len(te)} scans {len(train)}/{len(val)}/{len(test)} signal sources {len(vocab)}")
+            done = {}
+            for name in args.models:
+                t0 = time.time()
+                if name == "hybrid":
+                    share = min(np.arange(0, 1.01, 0.1), key=lambda a: np.linalg.norm(mix(done, 0, a)[0] - val.xy, axis=1).mean())
+                    p_val, p_test, choice = mix(done, 0, share), mix(done, 1, share), {"knn_share": round(float(share), 1)}
+                else:
+                    predict, choice = fit(name, train, val, len(floors), args.seed, args)
+                    p_val, p_test = predict(val), predict(test)
+                done[name] = p_val, p_test
+                typical = float(np.linalg.norm(p_val[0] - val.xy, axis=1).mean())
+                fit_seconds = time.time() - t0
+                setting = min(SETTINGS, key=lambda s: score_walks(traces, va, val, p_val, typical, maps, floors, s)[:, 1].mean())
+                chosen[f"{site}/{split}/{name}"] = {**choice, "filter": setting}
+                for suffix, s in (("", None), ("+walk", setting)):
+                    r = score_walks(traces, te, test, p_test, typical, maps, floors, s)
+                    r[:, 0] += 10_000 * (site == "site2")
+                    scores.setdefault((split, name + suffix), []).append(r)
+                    print(f"  {name + suffix:<12} median {np.median(r[:, 1]):5.2f} m  mean {r[:, 1].mean():5.2f}  90% {np.percentile(r[:, 1], 90):5.2f}  floor {r[:, 2].mean():.3f}  ({fit_seconds:.0f}s)", flush=True)
+                np.savez_compressed(out / "predictions" / f"{site}_{split}_{name}.npz", walk=[traces[i].name for i in test.walk], time=test.time,
+                                    xy=p_test[0], sigma=np.full(len(test), typical) if p_test[1] is None else p_test[1], floor=p_test[2], floors=floors)
+    rows = []
+    for (split, name), parts in scores.items():
+        r = np.concatenate(parts)
+        boot = PointBootstrap(np.unique(r[:, 0], return_inverse=True)[1], args.bootstrap)
+        mean, low, high = boot.interval(r[:, 1])
+        fl, fl_low, fl_high = boot.interval(r[:, 2])
+        rows.append({"split": split, "method": name, "walks": len(np.unique(r[:, 0])), "waypoints": len(r), "median_m": float(np.median(r[:, 1])),
+                     "mean_m": mean, "mean_low": low, "mean_high": high, "p90_m": float(np.percentile(r[:, 1], 90)),
+                     "within_5m": float((r[:, 1] <= 5).mean()), "floor_accuracy": fl, "floor_low": fl_low, "floor_high": fl_high})
+        np.save(out / "predictions" / f"scores_{split}_{name}.npy", r)
+    save_json(out / "choices.json", chosen)
+    with open(out / "summary.csv", "w", newline="", encoding="utf-8") as f:
+        w = csv.DictWriter(f, fieldnames=list(rows[0]))
+        w.writeheader()
+        w.writerows(rows)
+    lines = ["| Split | Method | Walks | Median error, m | Mean error, m [95% CI] | 90% within, m | Within 5 m | Right floor [95% CI] |", "| --- | --- | --- | --- | --- | --- | --- | --- |"]
+    lines += [f"| {r['split']} | {r['method']} | {r['walks']} | {r['median_m']:.2f} | {r['mean_m']:.2f} [{r['mean_low']:.2f}, {r['mean_high']:.2f}] | {r['p90_m']:.2f} | "
+              f"{r['within_5m']:.0%} | {r['floor_accuracy']:.1%} [{r['floor_low']:.1%}, {r['floor_high']:.1%}] |" for r in rows]
+    (out / "summary.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    print("\n" + "\n".join(lines))
+    return rows
+
+
+def build_argparser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(description="Compare indoor positioning methods on real shopping-mall walks")
+    p.add_argument("--data-dir", help="Clone of indoor-location-competition-20 (not needed if --cache exists)")
+    p.add_argument("--cache", help="File made by mall_data.py, or where to save one")
+    p.add_argument("--out-dir", required=True)
+    p.add_argument("--sites", nargs="+", default=["site1", "site2"])
+    p.add_argument("--splits", nargs="+", choices=["new-walk", "later-visit"], default=["new-walk", "later-visit"])
+    p.add_argument("--models", nargs="+", choices=MODELS, default=MODELS)
+    p.add_argument("--seed", type=int, default=0)
+    p.add_argument("--split-seed", type=int, default=0)
+    p.add_argument("--min-walks", type=int, default=3, help="Ignore signal sources heard in fewer training walks")
+    p.add_argument("--epochs", type=int, default=None)
+    p.add_argument("--rf-trees", type=int, default=200)
+    p.add_argument("--jobs", type=int, default=-1)
+    p.add_argument("--bootstrap", type=int, default=5000)
+    p.add_argument("--development", action="store_true", help="Score the validation walks instead of the test walks, for trying out ideas")
+    p.add_argument("--cpu", action="store_true")
+    return p
+
+
+if __name__ == "__main__":
+    run(build_argparser().parse_args())
