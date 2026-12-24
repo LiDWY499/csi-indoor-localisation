@@ -65,6 +65,8 @@ def main():
     vocab = build_vocab(traces, tr, 3)
     train, val, test = (Scans(traces, ids, vocab, floors) for ids in (tr, va, te))
     print(f"scans {len(train)}/{len(val)}/{len(test)}, {len(vocab)} access points, {len(floors)} building floors")
+    if len(test) < len(te):
+        print(f"NOTE: {len(te) - len(test)} test scans heard no access point known from training and are not scored")
     # A bootstrap over places, because a place can have several test scans.
     boot = PointBootstrap(np.unique(np.round(test.xy), axis=0, return_inverse=True)[1].ravel(), args.bootstrap)
     done, rows, chosen = {}, [], {}

@@ -69,6 +69,9 @@ def test_all_models_run_resume_and_report(tmp_path):
     assert before == {p: p.stat().st_mtime_ns for p in (tmp_path / "out" / "predictions").iterdir()}
     with pytest.raises(SystemExit, match="other settings"):
         mb.run(make_args(tmp_path, "--epochs", "3"))
+    write_dataset(tmp_path / "d.npz", seed=1)                # other data under the same name
+    with pytest.raises(SystemExit, match="other data"):
+        mb.run(args)
 
 
 def test_order_test_detects_a_dataset_that_needs_order(tmp_path):

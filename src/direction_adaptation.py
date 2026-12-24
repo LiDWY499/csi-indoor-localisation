@@ -249,6 +249,8 @@ def train_dann(model: nn.Module, src: Windows, pool: Windows, s: TrainSettings) 
 
 
 # AdaBN (Li et al., 2018): re-estimate BatchNorm statistics on unlabelled target windows. Weights are unchanged.
+# The pool is stored one class after another, so it is shuffled first. Batches of a single class would give
+# every layer the spread within a class instead of the spread of the target data.
 @torch.no_grad()
 def adapt_batchnorm(model: nn.Module, pool: Windows, s: TrainSettings) -> nn.Module:
     model = copy.deepcopy(model)
@@ -258,8 +260,11 @@ def adapt_batchnorm(model: nn.Module, pool: Windows, s: TrainSettings) -> nn.Mod
             m.reset_running_stats()
             m.momentum = None      # cumulative average over all pool batches
             m.train()
-    for i in range(0, len(pool.X), s.batch_size):
-        model(torch.from_numpy(pool.X[i:i + s.batch_size]).to(s.device))
+    order = np.random.default_rng(s.seed).permutation(len(pool.X))
+    for i in range(0, len(order), s.batch_size):
+        rows = np.sort(order[i:i + s.batch_size])
+        if len(rows) > 1:      # BatchNorm cannot take statistics from one window
+            model(torch.from_numpy(pool.X[rows]).to(s.device))
     model.eval()
     return model
 

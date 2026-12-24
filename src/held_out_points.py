@@ -31,7 +31,7 @@ import cnn_csi_windowed as cnn
 import tcn_csi_windowed as tcn
 import transformer_csi_tuned as transformer
 from classical_csi_baselines_windowed import cap_per_class
-from csi_common import build_windows, ensure_dir, load_processed, save_json
+from csi_common import build_windows, data_fingerprint, ensure_dir, load_processed, save_json
 from csi_training import get_device, set_seed
 from matched_benchmark import FOCUS_C, SIMPLE, PointBootstrap
 
@@ -209,9 +209,10 @@ def run(args) -> List[Dict]:
     ensure_dir(out / "predictions")
     settings = {k: v for k, v in vars(args).items() if k not in {"out_dir", "methods", "seeds", "jobs", "bootstrap"}}
     settings["processed"] = str(Path(args.processed).resolve())
+    settings["data"] = data_fingerprint(d)
     if (out / "config.json").exists():
         if json.loads((out / "config.json").read_text(encoding="utf-8"))["settings"] != settings:
-            raise SystemExit(f"{out} holds results made with other settings. Choose a new --out-dir.")
+            raise SystemExit(f"{out} holds results made with other settings or other data. Choose a new --out-dir.")
 
     # Only full windows are used, so no model sees zero padding.
     def windows(split):

@@ -4,7 +4,7 @@ None of the models is a new architecture. Each is a standard model family, writt
 
 ## Input
 
-Each packet gives 90 amplitude values: 3 receive antennas × 30 subcarriers, as reported by the Intel 5300 CSI tool [1]. Features are ordered antenna by antenna (features 0–29 are antenna 1's subcarriers). Phase is not used by default; the Figshare prepare step can add phase differences (`--features`). Features are min-max scaled with statistics from the training split only.
+Each packet gives 90 amplitude values: 3 receive antennas × 30 subcarrier groups for one transmit stream, as reported by the Intel 5300 CSI tool [1]. Features are ordered antenna by antenna (features 0–29 are antenna 1's subcarriers). Phase is not used by default; the Figshare prepare step can add phase differences (`--features`). Features are min-max scaled with statistics from the training split only.
 
 A window is 10 consecutive packets (`--window-size`) from one recording at one reference point. The models output a probability for each reference point. The predicted location is the coordinate of the most probable reference point (`--aggregation argmax`), or a probability-weighted average of reference-point coordinates (`weighted`).
 
@@ -13,21 +13,26 @@ A window is 10 consecutive packets (`--window-size`) from one recording at one r
 | Model | Setting in the code | Source |
 | --- | --- | --- |
 | k-NN | standardised features, k = 5, distance-weighted | fingerprint matching as in RADAR [2] |
-| SVM | standardised features, RBF kernel, C = 10, gamma `scale`; probabilities by Platt scaling | [3], [4] |
+| SVM | standardised features, RBF kernel, C = 10, gamma `scale`; probabilities by Platt scaling, combined over pairs of classes | [3], [4], [24] |
 | Random Forest | 500 trees | [5] |
 
 The classical models are trained on single packets. At test time their per-packet probabilities are averaged over each window, so they produce one estimate per window, like the neural models.
 
-`deepfi_pipeline.py baselines` runs the same three models per packet, without windows.
+`deepfi_pipeline.py baselines` runs the same three kinds of model per packet, without windows. Its Random Forest has 300 trees by default.
 
 ## DeepFi-style autoencoders (`deepfi_pipeline.py`)
 
 Based on the idea of DeepFi [6]: one network per reference point, used as that point's fingerprint.
 
 - One denoising autoencoder per reference point: 90 → 500 → 300 → 150 → 50 and back to 90, sigmoid activations, trained with mean-squared reconstruction error and Gaussian input noise (σ = 0.01) using Adam.
-- A test packet's score for a reference point is exp(−e / (λσ)), where e is its reconstruction error under that point's autoencoder and σ is the standard deviation of the errors in the window. Scores are averaged over the window and normalised across reference points.
+- A test packet's score for a reference point is exp(−e / (λσ)), where e is its reconstruction error under that point's autoencoder and σ is the standard deviation of the window's errors over all reference points. Scores are averaged over the window and normalised across reference points.
 
-This is not the published DeepFi. DeepFi pre-trains its networks greedily as stacked restricted Boltzmann machines and uses the network weights as the fingerprint. This version trains each autoencoder end to end with backpropagation and matches by reconstruction error.
+This is a simplified DeepFi, not a reproduction. The matching rule is DeepFi's: a likelihood from the reconstruction error, averaged over packets. Two things differ:
+
+- Training. DeepFi pre-trains each network as stacked restricted Boltzmann machines, unrolls it and fine-tunes it with backpropagation. This version starts from random weights and trains with Adam and input noise.
+- The scale σ. DeepFi defines it from the variance of the input data. This version uses the standard deviation of the window's errors over all reference points.
+
+The submitted version computed σ separately for each reference point, from that point's own errors. That cancelled the size of the error, so a point that reconstructed a window badly could outscore one that reconstructed it well. DeepFi-style figures in the submitted report used that rule.
 
 ## CNN (`cnn_csi_windowed.py`)
 
@@ -46,7 +51,9 @@ Follows the generic temporal convolutional network of Bai, Kolter and Koltun [9]
 - 4 residual blocks with dilations 1, 2, 4 and 8. Each block has two causal 1-D convolutions (kernel 3), each followed by batch normalisation, ReLU and dropout 0.2. A 1 × 1 convolution matches channels on the residual path where needed.
 - Global average pooling over time, then a two-layer classifier.
 
-Differences from [9]: batch normalisation replaces weight normalisation, and the input projection and pooling head are added for classification. The receptive field is 1 + 2 × (3 − 1) × (1 + 2 + 4 + 8) = 61 packets, so with 10-packet windows every output already sees the whole window.
+Differences from [9]: batch normalisation replaces weight normalisation, ordinary dropout replaces dropout of whole channels, and the input projection and pooling head are added for classification.
+
+The receptive field is 1 + 2 × (3 − 1) × (1 + 2 + 4 + 8) = 61 packets, longer than the 10-packet window. The convolutions are causal, so each output sees only its own packet and the earlier ones. Only the last output sees the whole window, and the average over outputs counts early packets more often than late ones.
 
 ## Transformer, original (`transformer_csi_windowed.py`)
 
@@ -54,7 +61,7 @@ A Transformer encoder [12] over the packets of a window:
 
 - Each packet is projected linearly from 90 values to 128.
 - A learned classification token is prepended, as in BERT [13] and ViT [14], and learned position embeddings are added.
-- 3 encoder layers with layer normalisation before each sub-layer [15], 4 attention heads, feed-forward size 256, GELU [16], dropout 0.1.
+- 3 encoder layers with layer normalisation before each sub-layer (pre-norm, analysed in [15]), 4 attention heads, feed-forward size 256, GELU [16], dropout 0.1.
 - The classification token's output is normalised and passed to a two-layer classifier.
 
 ## Transformer, tuned (`transformer_csi_tuned.py`)
@@ -98,7 +105,7 @@ SpotFi [23] also estimates angles with three-antenna Intel 5300 receivers, but i
 1. D. Halperin, W. Hu, A. Sheth and D. Wetherall, "Tool release: gathering 802.11n traces with channel state information," *ACM SIGCOMM Computer Communication Review*, 41(1), 2011.
 2. P. Bahl and V. N. Padmanabhan, "RADAR: an in-building RF-based user location and tracking system," *IEEE INFOCOM*, 2000.
 3. C. Cortes and V. Vapnik, "Support-vector networks," *Machine Learning*, 20(3), 1995.
-4. J. Platt, "Probabilistic outputs for support vector machines and comparisons to regularized likelihood methods," in *Advances in Large Margin Classifiers*, MIT Press, 1999.
+4. J. Platt, "Probabilistic outputs for support vector machines and comparisons to regularized likelihood methods," in *Advances in Large Margin Classifiers*, MIT Press, 2000.
 5. L. Breiman, "Random forests," *Machine Learning*, 45(1), 2001.
 6. X. Wang, L. Gao, S. Mao and S. Pandey, "DeepFi: deep learning for indoor fingerprinting using channel state information," *IEEE WCNC*, 2015; extended in "CSI-based fingerprinting for indoor localization: a deep learning approach," *IEEE Transactions on Vehicular Technology*, 66(1), 2017.
 7. Y. LeCun, L. Bottou, Y. Bengio and P. Haffner, "Gradient-based learning applied to document recognition," *Proceedings of the IEEE*, 86(11), 1998.
@@ -118,3 +125,4 @@ SpotFi [23] also estimates angles with three-antenna Intel 5300 receivers, but i
 21. Y. Li, N. Wang, J. Shi, X. Hou and J. Liu, "Adaptive batch normalization for practical domain adaptation," *Pattern Recognition*, 80, 2018.
 22. Y. Ganin et al., "Domain-adversarial training of neural networks," *Journal of Machine Learning Research*, 17(59), 2016.
 23. M. Kotaru, K. Joshi, D. Bharadia and S. Katti, "SpotFi: decimeter level localization using WiFi," *ACM SIGCOMM*, 2015.
+24. T.-F. Wu, C.-J. Lin and R. C. Weng, "Probability estimates for multi-class classification by pairwise coupling," *Journal of Machine Learning Research*, 5, 2004.

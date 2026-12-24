@@ -2,6 +2,7 @@ from __future__ import annotations
 
 # Helpers shared by every script: cleaning, scaling, windowing, splitting, metrics.
 import csv
+import hashlib
 import json
 import time
 from pathlib import Path
@@ -191,6 +192,15 @@ def build_windows(
         np.asarray(recs, dtype=np.int64),
         np.asarray(lengths, dtype=np.int64),
     )
+
+
+# A short hash of a prepared dataset. Saved with results, so that a rerun never mixes them with results from
+# another file that has since been written to the same path.
+def data_fingerprint(d: Dict) -> str:
+    h = hashlib.sha1()
+    for key in ("X_train", "rp_train", "X_test", "rp_test"):
+        h.update(np.ascontiguousarray(d[key]).tobytes())
+    return h.hexdigest()[:16]
 
 
 # Choose validation windows from the training windows.

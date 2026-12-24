@@ -145,3 +145,26 @@ def test_processed_files_with_nan_are_refused(tmp_path):
     )
     with pytest.raises(ValueError, match="non-finite"):
         load_processed(tmp_path / "bad.npz")
+
+
+# ---------------------------------------------------------------- DeepFi-style score, data fingerprint
+
+def test_deepfi_score_prefers_the_point_that_reconstructs_best():
+    pytest.importorskip("torch")
+    import deepfi_pipeline
+    rng = np.random.default_rng(0)
+    good = rng.normal(0.10, 0.01, 10)      # small errors that barely vary
+    bad = rng.uniform(0.5, 9.0, 10)        # large errors that vary a lot
+    scores = deepfi_pipeline.window_likelihoods(np.stack([good, bad]), lambda_sigma=1.0)
+    assert scores[0] > scores[1]
+    assert deepfi_pipeline.window_likelihoods(np.array([[0.1], [0.9]]), 1.0).argmax() == 0      # one packet is enough
+    assert np.allclose(deepfi_pipeline.window_likelihoods(1000 * np.stack([good, bad]), 1.0), scores)
+
+
+def test_fingerprint_changes_with_the_data():
+    from csi_common import data_fingerprint
+    d = {"X_train": np.zeros((4, 3), dtype=np.float32), "rp_train": np.arange(4), "X_test": np.ones((2, 3), dtype=np.float32), "rp_test": np.arange(2)}
+    first = data_fingerprint(d)
+    assert data_fingerprint({k: v.copy() for k, v in d.items()}) == first
+    d["X_test"][0, 0] = 2
+    assert data_fingerprint(d) != first

@@ -1,8 +1,10 @@
 numpy
 scipy
 h5py
-scikit-learn
+# classical_csi_baselines_windowed.py uses SVC(probability=True), which scikit-learn 1.11 removes
+scikit-learn<1.11
 joblib
 torch
-pandas
 matplotlib
+openpyxl
+pytest

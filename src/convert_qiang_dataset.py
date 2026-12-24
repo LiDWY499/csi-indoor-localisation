@@ -37,7 +37,7 @@ def main() -> None:
     dst.mkdir(parents=True, exist_ok=True)
 
     files = []
-    for p in src.rglob("*.mat"):
+    for p in sorted(src.rglob("*.mat")):
         if not args.include_imaginary and "imaginary_part" in {part.lower() for part in p.parts}:
             continue
         if re.search(r"coordinate\s*[0-9]+$", p.stem, re.IGNORECASE):

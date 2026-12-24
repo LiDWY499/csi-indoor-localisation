@@ -103,6 +103,15 @@ def _run_converter(monkeypatch, *argv):
     convert_qiang_dataset.main()
 
 
+def test_csv_without_a_header_keeps_every_packet(tmp_path):
+    X = np.random.default_rng(0).random((25, 90)).astype(np.float32)
+    np.savetxt(tmp_path / "plain.csv", X, delimiter=",")
+    assert np.allclose(deepfi_pipeline.load_from_csv(tmp_path / "plain.csv"), X, atol=1e-6)
+    header = ",".join(["rp"] + [f"f{i}" for i in range(90)])
+    np.savetxt(tmp_path / "named.csv", np.column_stack([np.zeros(25), X]), delimiter=",", header=header, comments="")
+    assert np.allclose(deepfi_pipeline.load_from_csv(tmp_path / "named.csv"), X, atol=1e-6)
+
+
 def test_converter_parses_coordinate_codes():
     assert convert_qiang_dataset.parse_coordinate_stem("coordinate1203") == (12, 3)
     assert convert_qiang_dataset.parse_coordinate_stem("coordinate 105") == (1, 5)

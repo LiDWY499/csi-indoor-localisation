@@ -159,6 +159,17 @@ def load_from_npz(path: Path) -> np.ndarray:
 
 
 def load_from_csv(path: Path) -> np.ndarray:
+    def is_number(text: str) -> bool:
+        try:
+            float(text)
+            return True
+        except ValueError:
+            return False
+
+    with open(path, encoding="utf-8") as f:
+        first = f.readline().strip().split(",")
+    if all(is_number(cell) for cell in first):      # no header line: every row is a packet
+        return _amplitude_from_any_array(np.loadtxt(path, delimiter=",", dtype=np.float32, ndmin=2))
     data = np.genfromtxt(path, delimiter=",", names=True)
     if data.dtype.names is not None:
         numeric_cols = []
@@ -347,28 +358,27 @@ def train_one_rp_model(X: np.ndarray, hidden_dims: Sequence[int], epochs: int, b
     return model, history
 
 
-def likelihood_from_reconstruction_errors(errors: np.ndarray, lambda_sigma: float) -> float:
-    errors = sanitise_numeric_array(errors)
-    sigma = float(np.std(errors))
-    sigma = max(sigma, 1e-6)
-    denom = max(float(lambda_sigma) * sigma, 1e-6)
-    vals = np.exp(-(errors / denom))
-    vals = sanitise_numeric_array(vals)
-    mean_val = float(np.mean(vals))
-    return mean_val if np.isfinite(mean_val) else 0.0
+# Score of each reference point for one window, from its reconstruction errors (reference points x packets).
+# One scale serves all points. The submitted version divided each point's errors by their own spread, which
+# cancelled the size of the error: a point that reconstructed the window badly could outscore one that
+# reconstructed it well, and a window of one packet scored zero everywhere.
+def window_likelihoods(errors: np.ndarray, lambda_sigma: float) -> np.ndarray:
+    errors = sanitise_numeric_array(np.atleast_2d(errors))
+    sigma = max(float(np.std(errors)), 1e-6)
+    vals = sanitise_numeric_array(np.exp(-errors / max(float(lambda_sigma) * sigma, 1e-6)))
+    return vals.mean(axis=1)
 
 
 def localise_packet_window(packet_window: np.ndarray, rp_models: Dict[int, DeepFiAutoencoder], rp_coords: Dict[int, np.ndarray], device: torch.device, lambda_sigma: float = 1.0, top_k: Optional[int] = None) -> Dict:
     x_t = torch.tensor(packet_window, dtype=torch.float32, device=device)
-    scores = []
+    errors = []
     with torch.no_grad():
-        for rp_id, model in rp_models.items():
+        for model in rp_models.values():
             model.eval()
             recon = model.reconstruct(x_t).cpu().numpy()
             recon = sanitise_numeric_array(recon)
-            errors = np.linalg.norm(sanitise_numeric_array(packet_window) - recon, axis=1)
-            p = likelihood_from_reconstruction_errors(errors, lambda_sigma=lambda_sigma)
-            scores.append((rp_id, p))
+            errors.append(np.linalg.norm(sanitise_numeric_array(packet_window) - recon, axis=1))
+    scores = list(zip(rp_models, window_likelihoods(np.stack(errors), lambda_sigma)))
 
     probs = np.array([p for _, p in scores], dtype=np.float64)
     if not np.isfinite(probs).all() or probs.sum() <= 0:

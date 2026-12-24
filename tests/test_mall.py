@@ -186,36 +186,3 @@ def test_turn_words():
     north, east = np.array([0.0, 1.0]), np.array([1.0, 0.0])
     assert nav.turn_words(north, east) == "right" and nav.turn_words(east, north) == "left"
     assert nav.turn_words(north, north) == "keep straight" and nav.turn_words(north, -north + 0.1 * east) == "sharp right"
-
-
-def test_nexmon_capture_reader(tmp_path):
-    import struct
-    import csi_extra_datasets as extra
-    iq = np.zeros((64, 2), dtype="<i2")
-    iq[:, 0] = np.arange(64)                                     # bin k has amplitude k
-    body = b"\x11" * 4 + bytes(14) + iq.tobytes()
-    packet = bytes(42) + body
-    path = tmp_path / "x.pcap"
-    path.write_bytes(bytes(24) + (struct.pack("<IIII", 1, 0, len(packet), len(packet)) + packet) * 3)
-    X = extra.read_nexmon(path)
-    assert X.shape == (3, 56)
-    assert X[0].tolist() == list(range(36, 64)) + list(range(1, 29))     # negative frequencies first, no centre bin
-
-
-def test_spacing_split_tests_the_points_furthest_from_training():
-    import csi_extra_datasets as extra
-    xy = np.array([(x / 100, y) for y in (0.0, 0.5) for x in range(201)])
-    for spacing in (0.02, 0.1, 0.5):
-        tr, va, te, _ = extra.spacing_split(xy, spacing)
-        gap = np.abs(xy[te][:, None] - xy[tr][None]).sum(axis=2).min(axis=1)
-        assert np.allclose(gap, spacing / 2) and not set(tr) & set(te)
-
-
-def test_uji_reader(tmp_path):
-    import uji_benchmark as uji
-    head = "WAP001,WAP002,LONGITUDE,LATITUDE,FLOOR,BUILDINGID,SPACEID,RELATIVEPOSITION,USERID,PHONEID,TIMESTAMP"
-    (tmp_path / "t.csv").write_text(head + "\n-60,100,-7690,4864750,2,1,0,0,3,4,1370000000\n100,100,-7690,4864750,2,1,0,0,3,4,1370000000\n")
-    traces, groups = uji.read_uji(tmp_path / "t.csv")
-    assert len(traces) == len(groups) == 1                       # a scan that heard nothing is dropped
-    assert traces[0].floor == "building 1 floor 2" and traces[0].scans[0][1] == ["WAP001"]
-    assert np.allclose(traces[0].waypoints[0, 1:], [10, 10])

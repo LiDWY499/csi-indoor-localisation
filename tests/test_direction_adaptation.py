@@ -57,6 +57,21 @@ def test_coral_matches_source_covariance_to_target():
     np.testing.assert_allclose(np.cov(Xs2, rowvar=False), np.cov(Xp2, rowvar=False), atol=0.05)
 
 
+def test_adabn_takes_its_statistics_from_the_whole_pool():
+    import torch
+    # The pool arrives one class after another, and the classes differ in level.
+    rng, y = np.random.default_rng(0), np.repeat(np.arange(5), 400)
+    X = (rng.normal(0, 0.2, (2000, 4, 6)) + y[:, None, None]).astype(np.float32)
+    pool = da.Windows(X=X, y=y, xy=np.zeros((2000, 2)), rec=y, lengths=np.full(2000, 4))
+    settings = da.TrainSettings(epochs=1, batch_size=256, lr=1e-3, weight_decay=0.0, val_ratio=0.1, seed=0, device=torch.device("cpu"))
+    model = torch.nn.Sequential(torch.nn.Flatten(), torch.nn.BatchNorm1d(24))
+    adapted = da.adapt_batchnorm(model, pool, settings)[1]
+    flat = X.reshape(2000, -1)
+    assert np.allclose(adapted.running_mean.numpy(), flat.mean(axis=0), atol=0.05)
+    assert np.allclose(adapted.running_var.numpy(), flat.var(axis=0), rtol=0.1)      # about 2.04; batches of one class give 0.04
+    assert float(model[1].running_var.mean()) == 1.0                                 # the source model is left as it was
+
+
 def test_first_k_per_class_takes_the_earliest_windows():
     w = da.Windows(np.zeros((6, 2, 1)), np.array([0, 1, 0, 1, 0, 1]), np.zeros((6, 2)), np.zeros(6), np.ones(6))
     assert sorted(da.first_k_per_class(w, 2).tolist()) == [0, 1, 2, 3]

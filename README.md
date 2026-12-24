@@ -20,7 +20,7 @@ GPS is unreliable indoors. Wi-Fi Channel State Information (CSI) captures signal
 
 ## Towards mall navigation
 
-The long-term goal is an indoor "GPS" for shopping malls. Tests on four more public datasets showed that CSI fingerprints do not suit it: they changed within minutes on one, and needed survey points about 2 cm apart on another. Ordinary phone signals do much better. On held-out walks in two real malls, Wi-Fi and Bluetooth strength with step tracking gave a median error of 5.1 m, the right floor 99 % of the time and the right direction to a shop 85 % of the time. Bluetooth beacons keep it working on a phone that rarely scans for Wi-Fi: its median error fell from 13.4 m to 6.4 m. Only one such phone has been tested so far. See [the mall results](docs/MALL.md), which also explain how to run the interactive demo.
+The long-term goal is an indoor "GPS" for shopping malls. Tests on more public datasets showed that CSI fingerprints do not suit it. A fingerprint marks a spot, not an area: models recognised the same spot minutes later 88 % of the time and failed half a metre away, and on a dataset surveyed every centimetre, fingerprints 3 cm apart were already mostly unrelated. Ordinary phone signals do much better. On held-out walks in two real malls, Wi-Fi and Bluetooth strength with step tracking gave a median error of 5.1 m, the right floor 99 % of the time and the right direction to a shop 85 % of the time. Bluetooth beacons keep it working on a phone that rarely scans for Wi-Fi: its median error fell from 13.4 m to 6.4 m. Only one such phone has been tested so far. See [the mall results](docs/MALL.md), which also explain how to run the interactive demo.
 
 ## Reported results
 
@@ -32,7 +32,7 @@ These figures come from the submitted project report. Re-runs with the corrected
 | Qiang Meeting Room, matched conditions | Tuned Transformer | 0.040 grid units |
 | Figshare, 30° training → −60° testing | Transformer | 1.686 m |
 
-**Units.** The submitted report gave the two Qiang figures in metres, but the Qiang coordinates are survey-grid indices (Lab up to 21 × 23, Meeting Room up to 16 × 11), not metres. The scripts now report these errors in grid units. The spacing between grid points is not stated in the dataset; until it is confirmed, the Qiang errors should not be read as metres. If the spacing is known, `deepfi_pipeline.py prepare --grid-spacing-m <spacing>` converts the coordinates to metres. Figshare coordinates come from transmitter distances in metres, so its errors are in metres.
+**Units.** The submitted report gave the two Qiang figures in metres, but the Qiang coordinates are survey-grid indices (Lab up to 21 × 23, Meeting Room up to 16 × 11), not metres. The scripts now report these errors in grid units. The spacing between grid points is not stated in the dataset; until it is confirmed, the Qiang errors should not be read as metres. The dataset's README gives the room sizes (Lab 13.5 × 11 m, Meeting Room 7 × 10 m), which imply a spacing of roughly half a metre. If the spacing is known, `deepfi_pipeline.py prepare --grid-spacing-m <spacing>` converts the coordinates to metres. Figshare coordinates come from transmitter distances in metres, so its errors are in metres.
 
 **Model selection.** The tuning script used for the report ranked Transformer configurations by test error, and validated on windows drawn at random from the same recordings as training. Choosing a configuration by its test error makes that test error optimistic, and a random validation split sits next to near-identical training windows, so it says little about which checkpoint or configuration generalises. The scripts now rank by validation results only and, by default, validate on the last part of each recording (see [experiment instructions](docs/EXPERIMENTS.md#model-selection-and-validation)).
 
@@ -43,6 +43,8 @@ These figures come from the submitted project report. Re-runs with the corrected
 **The key finding:** strong performance on matched train/test conditions did not establish robustness to a new transmitter direction. The Figshare transfer result shows essentially no transfer: with distances of 1–5 m, a uniform random guess has a mean error of 1.6 m and always answering 3 m has 1.2 m, against 1.686 m for the Transformer.
 
 **Correction: direction, not orientation.** The submitted report describes the Figshare experiment as a change of transmitter orientation. The dataset's readme and setup diagram show that 30° and −60° are the transmitter's direction (bearing) from the receiver. At each distance the transmitter therefore stood in two different places, 1.4 m apart at 1 m and 7.1 m apart at 5 m. The experiment tests distance estimation from an unseen direction. It does not test a device turned on the spot, and neither dataset used here can.
+
+**Defects found in a later review.** The DeepFi-style baseline scored each reference point on a scale of its own, which cancelled the size of the reconstruction error; the submitted report's DeepFi-style figures used that rule. AdaBN, one of the adaptation methods below, took its statistics from batches of a single class. Both are fixed. The AdaBN rows in the [direction results](docs/RESULTS.md#figshare-unseen-transmitter-direction) await a re-run.
 
 **Follow-up experiments.** Re-run with the current scripts, source-only models on amplitude features again performed near chance at the unseen direction (20–31 % accuracy, 20 % for guessing). Aligning the two directions without labels did not fix this reliably. A few labelled windows from the new direction did, but only within the same recordings. Estimating the transmitter's angle from antenna phases failed, probably because the receiver's phases jump by 180° between recordings. Each test has only five independent recordings. See [the full results](docs/RESULTS.md#figshare-unseen-transmitter-direction).
 
@@ -93,13 +95,13 @@ The tests build small synthetic datasets, so no download is needed. They cover d
 - `docs/RESULTS.md`: results of the Qiang benchmark, held-out-point, direction-adaptation and angle-estimation experiments.
 - `docs/MALL.md`: other public datasets, positioning and directions in two real malls, and the demo.
 - `docs/MODELS.md`: what each model does in the code, and the published work it builds on.
-- `requirements.txt`: original dependency list.
+- `requirements.txt`: dependencies.
 
 ## Limitations and next steps
 
 - Record every Qiang-style reference point again in a later session, and hold that session out for testing. The models did not usefully locate points without a recording, so more models on the same data are unlikely to help.
 - For mall navigation, test many more phones and malls (see `docs/MALL.md`).
-- Confirm the Qiang grid spacing before quoting any Qiang error in metres.
+- Confirm the Qiang grid spacing (roughly half a metre, judging by the room sizes) from the dataset authors' papers before quoting any Qiang error in metres.
 - The Qiang test split is the last 20 % of packets at each reference point, from the same session as training. Validate generalisation using capture/session-separated splits and unseen environments.
 - Pin dependency versions.
 - Preserve raw run metrics and seed/configuration records alongside future reproduced results.
@@ -108,6 +110,6 @@ The tests build small synthetic datasets, so no download is needed. They cover d
 
 ## Attribution and provenance
 
-The experiments use the Qiang CSI and Figshare Intel 5300 datasets referenced in the experiment guide. Dataset ownership and reuse conditions remain with their authors; datasets are not redistributed here. The DeepFi-style implementation should not be presented as the original authors’ implementation.
+The experiments use the Qiang CSI and Figshare Intel 5300 datasets referenced in the experiment guide. The Qiang datasets are by X. Zhu and colleagues, who ask users to cite X. Zhu et al., "BLS-Location: a wireless fingerprint localization algorithm based on broad learning," *IEEE Transactions on Mobile Computing*, 22(1), 2023, and X. Zhu et al., "Intelligent fingerprint-based localization scheme using CSI images for Internet of Things," *IEEE Transactions on Network Science and Engineering*, 9(4), 2022. Dataset ownership and reuse conditions remain with their authors; datasets are not redistributed here. The DeepFi-style implementation should not be presented as the original authors’ implementation.
 
 The submitted report acknowledges ChatGPT assistance with language refinement, discussion of Transformer hyperparameters and regularisation, and a progress bar. This portfolio README was also prepared with AI assistance. Reported findings remain attributed to the submitted report.

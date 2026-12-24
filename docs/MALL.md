@@ -4,7 +4,7 @@ The long-term goal is an indoor "GPS" that guides people around a shopping mall.
 
 ## Summary
 
-- **CSI fingerprints do not suit this goal.** They fail within minutes on one dataset and need survey points centimetres apart on another. Most phones do not give apps CSI anyway.
+- **CSI fingerprints do not suit this goal.** They mark a spot, not an area. Models recognised the same spot minutes later 88 % of the time and failed half a metre away, and fingerprints 3 cm apart were already mostly unrelated. Most phones do not give apps CSI anyway.
 - **Ordinary phone signals do.** In two real malls, Wi-Fi and Bluetooth strength with step tracking placed held-out walks to 5.1 m (median) and the right floor 99 % of the time.
 - **The directions were right 85 % of the time** on held-out walks, and 98 % when the position was within 3 m.
 - **It now works on a phone that rarely scans for Wi-Fi.** Bluetooth beacons fill the gaps. For a second phone in the first mall, the median error fell from 13.4 m to 6.4 m, with no change for the survey phone. This needs a mall with beacons.
@@ -16,7 +16,7 @@ The long-term goal is an indoor "GPS" that guides people around a shopping mall.
 | --- | --- | --- |
 | [Indoor Location Competition 2.0, sample](https://github.com/location-competition/indoor-location-competition-20) (MIT licence) | Two malls in Hangzhou, 14 floors, 1,095 walks, Wi-Fi, iBeacon, motion sensors, floor plans with shop names | Yes, main test |
 | [UJIIndoorLoc](https://archive.ics.uci.edu/dataset/310/ujiindoorloc) | Wi-Fi scans in three university buildings; test part four months later. Read from a [copy on GitHub](https://github.com/ryanmclark/Localization_via_WiFi_Fingerprinting) | Yes |
-| [CSUIndoorLoc-CSI-RSSI](https://github.com/EPIC-CSU/csi-rssi-dataset-indoor-nav) | CSI at 180 corridor locations, separate training and test recordings | Yes |
+| [CSUIndoorLoc-CSI-RSSI](https://github.com/EPIC-CSU/csi-rssi-dataset-indoor-nav) | CSI at 180 corridor locations, with test recordings made about half a metre from them | Yes |
 | [OpenCSI](https://figshare.com/articles/dataset/openCSI/19596379) | LTE CSI every centimetre along eight lines, recorded by a robot | Yes |
 | [Indoor Location Competition 2.0, full](https://www.microsoft.com/en-us/research/publication/indoor-location-competition-2-0-dataset/) | About 60 GB. The best of 1,170 teams [reached 1.50 m](https://www-users.cse.umn.edu/~fengqian/paper/localization_competition_mobicom23.pdf) under the competition's rules, which are not the ones used here | Next; needs a Kaggle account |
 | [MLoc](https://mloc.umn.edu/), sample | One floor of a third mall: 79 walks from 2020 in the same file format, from [the project's repository](https://github.com/kumius/MLoc) | Yes |
@@ -140,9 +140,9 @@ On new walks, by position error:
 
 Routes under about 20 m and wrong floors were left out. Shop doors are not marked on the plans, so routes end beside the shop.
 
-## Four months later, different phones (UJIIndoorLoc)
+## Months later, mostly different phones (UJIIndoorLoc)
 
-`src/uji_benchmark.py`. The official test part was recorded about four months after training. There are no motion sensors, so no step tracking. Training used 25 epochs.
+`src/uji_benchmark.py`. The official test part was recorded three to four months after training. Nine of its eleven phones do not appear in training; they made 64 % of its scans. There are no motion sensors, so no step tracking. Training used 25 epochs.
 
 | Model | Mean error, m [95 % interval] | Median error, m | Right building and floor |
 | --- | --- | --- | --- |
@@ -154,30 +154,68 @@ Routes under about 20 m and wrong floors were left out. Shop doors are not marke
 
 ## Why not CSI?
 
-**It changes within minutes.** On CSUIndoorLoc, most training and test recordings of a location were made 6–10 minutes apart. Guessing gives 0.6 % accuracy.
+A CSI fingerprint identifies a spot, not an area. Two public datasets show it, and it explains the Qiang result in [RESULTS.md](RESULTS.md#locating-points-left-out-of-training), where models could not place points left out of training.
 
-| Model | Right location |
-| --- | --- |
-| k-NN | 2.9 % |
-| SVM | 2.3 % |
-| Random Forest | 2.1 % |
-| Report's Transformer (12 epochs) | 1.8 % |
+### The same spot, or half a metre away (CSUIndoorLoc)
 
-This uses this project's own reading of the raw captures. Packets sent one after another agree closely, so the reading looks sound, but packets a few minutes apart in one recording already differ. The dataset authors' own processing may do better.
+Each of 180 corridor locations has a reference recording of about five minutes. The dataset's test recordings were made a few minutes later, a median of 0.5 from the reference points in the dataset's coordinates. If those are metres, that is half a metre, nearly as far as the next reference point (0.6). All models were trained on the reference recordings and given two tests:
 
-**It needs an extremely dense survey.** On OpenCSI, models were trained on points a set distance apart along each line and tested on the points midway between them. Mean error in metres, in a 5.1 × 3.5 m area:
+- **Same spot:** 300 packets from the last tenth of each reference recording. Training used the first 80 %.
+- **Moved:** the dataset's test recordings, scored against where each test point really was.
+
+| Model | Same spot: right location | Moved: right location | Moved: mean error |
+| --- | --- | --- | --- |
+| k-NN | 88.3 % | 2.9 % | 29.9 |
+| SVM | 87.9 % | 2.3 % | 29.8 |
+| Random Forest | 81.7 % | 2.1 % | 29.8 |
+| Report's Transformer (12 epochs) | 59.3 % | 1.8 % | 29.1 |
+| One fixed answer | – | – | 23.2 |
+| Random guess | 0.6 % | 0.6 % | 31.3 |
+
+At the same spot the fingerprint lasts for minutes. Half a metre away nothing is left of it: k-NN's answers were at the right access point 23 % of the time, where chance is about 20 %.
+
+An earlier version of this page blamed the minutes between the recordings. That was wrong. The test points had moved.
+
+The dataset's authors [describe the same sensitivity](https://arxiv.org/abs/2205.08068). Their own system adds phase and chooses only among the reference points of the connected access point; it was not reproduced here. This test uses this project's own reading of the raw captures.
+
+### How quickly a fingerprint changes with distance (OpenCSI)
+
+A robot recorded LTE signals at 2.13 GHz, a wavelength of 14 cm, every centimetre along eight lines. `csi_extra_datasets.py coherence` correlates the fingerprints of points a given distance apart on the same line:
+
+| Distance | In wavelengths | Correlation |
+| --- | --- | --- |
+| 1 cm | 0.07 | 0.86 |
+| 2 cm | 0.14 | 0.58 |
+| 3 cm | 0.21 | 0.30 |
+| 5 cm | 0.36 | 0.11 |
+| 9 cm | 0.64 | 0.50 |
+| 13 cm | 0.92 | 0.06 |
+| 17 cm | 1.21 | 0.24 |
+| 30 cm | 2.13 | 0.03 |
+| 50 cm | 3.55 | 0.01 |
+
+Two fingerprints 3 cm apart, a fifth of a wavelength, are already mostly unrelated. The correlation then dips and recovers about every half wavelength. The textbook model of fading among scattered reflections predicts this shape, with its first zero at 0.38 wavelengths ([summary](https://its.ntia.gov/publications/download/Johnk_LMV_URSI2024.pdf), citing Parsons). Neighbouring points were recorded seconds apart, but a ripple tied to the wavelength can only come from distance. At Wi-Fi's 5 GHz the wavelength is 6 cm, so the same loss would take about 1 cm.
+
+Training on points a set distance apart and testing midway between them gives the same picture. Settings were chosen on other midway points, at least one spacing from any test point. Mean error in metres, in a 5.1 × 3.5 m area:
 
 | Distance between training points | Constant answer | k-NN | Report's Transformer |
 | --- | --- | --- | --- |
-| 2 cm | 1.74 [1.71, 1.77] | 0.55 [0.52, 0.59] | 0.61 [0.59, 0.64] |
-| 5 cm | 1.75 [1.70, 1.79] | 1.52 [1.44, 1.60] | 1.37 [1.31, 1.43] |
-| 10 cm | 1.75 [1.68, 1.82] | 1.68 [1.61, 1.75] | 1.69 [1.61, 1.77] |
-| 20 cm | 1.74 [1.66, 1.83] | 1.64 [1.53, 1.75] | 1.63 [1.52, 1.76] |
-| 50 cm | 1.72 [1.57, 1.86] | 1.61 [1.47, 1.76] | 1.82 [1.62, 2.02] |
-| 100 cm | 1.71 [1.51, 1.90] | 1.69 [1.50, 1.89] | 2.02 [1.74, 2.30] |
+| 2 cm | 1.74 [1.70, 1.78] | 0.52 [0.47, 0.56] | 0.60 [0.58, 0.63] |
+| 5 cm | 1.75 [1.68, 1.81] | 1.48 [1.41, 1.55] | 1.39 [1.31, 1.47] |
+| 10 cm | 1.77 [1.68, 1.86] | 1.69 [1.59, 1.79] | 1.76 [1.63, 1.88] |
+| 20 cm | 1.81 [1.68, 1.95] | 1.77 [1.62, 1.93] | 1.70 [1.53, 1.86] |
+| 50 cm | 1.72 [1.53, 1.91] | 1.64 [1.45, 1.86] | 1.92 [1.64, 2.21] |
+| 100 cm | 1.86 [1.56, 2.12] | 1.84 [1.58, 2.09] | 2.24 [1.90, 2.57] |
 | a whole line left out (50 cm gap) | 1.84 [1.68, 2.00] | 1.74 [1.55, 1.94] | 1.48 [1.25, 1.71] |
 
-At 2 cm both methods work. From 10 cm on, neither is much better than a constant answer. This fits the Qiang result in [RESULTS.md](RESULTS.md#locating-points-left-out-of-training), where models could not place new points. A mall cannot be surveyed every 2 cm. The test uses amplitudes only, from one LTE base station.
+At 2 cm both methods work. From 10 cm on, neither is much better than a constant answer. These tests use amplitudes only, from one LTE base station.
+
+### What this means
+
+- Survey points are tens of centimetres to metres apart, so a model can recognise the surveyed spots but cannot place anything between them.
+- A phone in a hand never returns to the same centimetre.
+- At a fixed spot, fingerprints also drift over hours as people move about. [Hoang et al.](https://arxiv.org/abs/2005.06394) measured a correlation of about 80 % for several hours and 40 % after five. The tests here cover minutes only.
+- CSI systems that do reach new places combine many antennas, for example four at each of four access points in [Müller et al.](https://arxiv.org/abs/2606.18150), not one link's amplitudes.
 
 ## Demo
 
@@ -220,8 +258,11 @@ The other datasets:
 
 ```bat
 python src\uji_benchmark.py --data-dir UJI\data --out-dir runs\uji
-python src\csi_extra_datasets.py prepare-csu --data-dir csi-rssi-dataset-indoor-nav --out runs\csu\processed.npz
-python src\matched_benchmark.py --processed runs\csu\processed.npz --out-dir runs\csu_benchmark --models knn rf transformer svm --seeds 0 --epochs 12
+python src\csi_extra_datasets.py prepare-csu --data-dir csi-rssi-dataset-indoor-nav --out runs\csu\moved.npz
+python src\csi_extra_datasets.py prepare-csu --data-dir csi-rssi-dataset-indoor-nav --out runs\csu\same_spot.npz --test same-spot
+python src\matched_benchmark.py --processed runs\csu\moved.npz --out-dir runs\csu_moved --models knn rf transformer svm --seeds 0 --epochs 12 --rf-trees 100
+python src\matched_benchmark.py --processed runs\csu\same_spot.npz --out-dir runs\csu_same_spot --models knn rf transformer svm --seeds 0 --epochs 12 --rf-trees 100
+python src\csi_extra_datasets.py coherence --data data.h5 --out-dir runs\opencsi
 python src\csi_extra_datasets.py spacing --data data.h5 --out-dir runs\opencsi --epochs 25 --lines
 ```
 

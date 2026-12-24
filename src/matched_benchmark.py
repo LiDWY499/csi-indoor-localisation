@@ -25,7 +25,7 @@ import cnn_csi_windowed as cnn
 import tcn_csi_windowed as tcn
 import transformer_csi_tuned as transformer
 from classical_csi_baselines_windowed import cap_per_class
-from csi_common import build_windows, ensure_dir, load_processed, posteriors_to_xy, save_json, split_train_val
+from csi_common import build_windows, data_fingerprint, ensure_dir, load_processed, posteriors_to_xy, save_json, split_train_val
 from csi_training import TrainWindows, fit_simple, get_device, predict_proba, set_seed
 
 CLASSICAL = ["knn", "svm", "rf"]
@@ -159,9 +159,10 @@ def run(args) -> List[Dict]:
     # Finished runs are kept, so an interrupted benchmark can continue, but only with the same settings.
     settings = {k: v for k, v in vars(args).items() if k not in {"out_dir", "models", "seeds", "order_test", "jobs", "bootstrap", "reference", "predict_batch", "no_val_classical"}}
     settings["processed"] = str(Path(args.processed).resolve())
+    settings["data"] = data_fingerprint(d)
     if (out / "config.json").exists():
         if json.loads((out / "config.json").read_text(encoding="utf-8"))["settings"] != settings:
-            raise SystemExit(f"{out} holds results made with other settings. Choose a new --out-dir.")
+            raise SystemExit(f"{out} holds results made with other settings or other data. Choose a new --out-dir.")
 
     Xw, rp, _, rec, lengths = build_windows(d["X_train"], d["rp_train"], d["y_train"], ws, d["rec_train"])
     Xt, rp_t, xy_t, _, len_t = build_windows(d["X_test"], d["rp_test"], d["y_test"], ws, d["rec_test"])

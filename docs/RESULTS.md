@@ -173,6 +173,8 @@ Two explanations fit, and one recording per point cannot separate them:
 - Wi-Fi signals change over a few centimetres, so points a grid step apart may share little.
 - Each recording may carry its own marks, such as receiver gain, that have nothing to do with position.
 
+Later tests on two other datasets support the first: fingerprints 3 cm apart were already mostly unrelated, and models that recognised a spot failed half a metre from it. See [Why not CSI?](MALL.md#why-not-csi)
+
 Neighbouring points may also have been recorded one after another, so even the small gains could reflect time as well as place. The intervals are not adjusted for the number of methods.
 
 ## Comparison with the submitted report
@@ -251,6 +253,7 @@ Mean error in metres over seeds 0, 1 and 2 (± standard deviation), with accurac
 
 ### Reading these tables
 
+- **The AdaBN rows need a re-run.** The version that produced them gave AdaBN its adaptation windows one class after another, which distorts the statistics it estimates. The method has been fixed, but its rows above still come from the old version and should not be relied on.
 - **Amplitude, no target labels.** Only one average beats 1.2 m: DANN with the CNN from 30° to −60°, where the three seeds gave 1.598, 0.324 and 1.194 m. A mean error of 1.400 m with 20 % accuracy is what always answering 2 m or 4 m gives.
 - **Antenna phase.** TCN with standardising is the only unlabelled method whose average beats 1.2 m in both directions, but one seed in each is above it. k-NN with standardising gives 0.667 m one way and 1.400 m the other. This is a lead to test on new recordings, not a finding.
 - **Few-shot.** One window is 10 packets, or 4 ms. It comes from the recording that is then used for testing, so a model can succeed by recognising the recording. The oracle's perfect score has the same limit. Neither shows that a calibration would last to a later session.
