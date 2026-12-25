@@ -194,7 +194,7 @@ More models on these recordings are unlikely to change that. The next step is ne
 
 # Figshare: unseen transmitter direction
 
-Run on 22 December 2026 with commit `1fa63cc` and default settings on an NVIDIA RTX 4080. See [EXPERIMENTS.md](EXPERIMENTS.md) sections 14 and 15 for the commands and [MODELS.md](MODELS.md) for the methods.
+Distance tables: re-run in December 2026 with commit `f9a17e7`, after a correction to AdaBN. Angle estimation: 22 December 2026, commit `1fa63cc`. Both use default settings on an NVIDIA RTX 4080. See [EXPERIMENTS.md](EXPERIMENTS.md) sections 14 and 15 for the commands and [MODELS.md](MODELS.md) for the methods.
 
 ## Direction summary
 
@@ -208,7 +208,7 @@ Run on 22 December 2026 with commit `1fa63cc` and default settings on an NVIDIA 
 
 There is one recording for each distance and direction, so each transfer test has five independent recordings, not 12,500 independent windows. Models often gave one answer for a whole recording, so accuracy tends to move in steps of 20 %. The ± values below cover the training seed only, not this uncertainty.
 
-If each recording received one answer and the five distances were assigned to them at random, one time in four (26 %) at least two would be right, and 14 % of the time the mean error would be 1.03 m or lower. Many methods were compared, so some scores of this kind are expected by chance.
+If each recording received one answer and the five distances were assigned to them at random, one time in four (26 %) at least two would be right, and 14 % of the time the mean error would be 0.8 m or lower, and one time in three (34 %) 1.2 m or lower. Many methods were compared, so some scores of this kind are expected by chance.
 
 ## Distance at an unseen direction
 
@@ -218,14 +218,14 @@ Mean error in metres over seeds 0, 1 and 2 (± standard deviation), with accurac
 
 | Method | TCN | TCN + antenna phase | CNN | Transformer |
 | --- | --- | --- | --- | --- |
-| Source only | 1.561 ± 0.170 (0.254) | 1.756 ± 0.307 (0.145) | 1.400 ± 0.001 (0.200) | 1.527 ± 0.079 (0.308) |
-| Standardise | 2.150 ± 0.253 (0.100) | 1.033 ± 0.282 (0.486) | 1.670 ± 0.227 (0.240) | 1.713 ± 0.156 (0.379) |
-| CORAL | 2.092 ± 0.180 (0.063) | 1.175 ± 0.093 (0.377) | 1.414 ± 0.070 (0.189) | 2.118 ± 0.078 (0.106) |
-| AdaBN | 1.476 ± 0.179 (0.323) | 1.209 ± 0.053 (0.397) | 1.704 ± 0.248 (0.245) | – |
-| DANN | 1.586 ± 0.325 (0.240) | 1.361 ± 0.538 (0.236) | 1.039 ± 0.651 (0.427) | 1.600 ± 0.200 (0.200) |
-| Few-shot, 1 window | 0.532 ± 0.012 (0.821) | 0.585 ± 0.304 (0.798) | 0.156 ± 0.086 (0.942) | 0.551 ± 0.070 (0.814) |
-| Few-shot, 10 windows | 0.498 ± 0.070 (0.831) | 0.417 ± 0.041 (0.854) | 0.138 ± 0.081 (0.953) | 0.533 ± 0.091 (0.820) |
-| Few-shot, 50 windows | 0.253 ± 0.149 (0.908) | 0.252 ± 0.054 (0.909) | 0.123 ± 0.159 (0.958) | 0.352 ± 0.204 (0.877) |
+| Source only | 1.561 ± 0.170 (0.254) | 1.756 ± 0.307 (0.145) | 1.399 ± 0.003 (0.201) | 1.527 ± 0.079 (0.308) |
+| Standardise | 2.150 ± 0.253 (0.100) | 1.033 ± 0.282 (0.486) | 1.675 ± 0.225 (0.237) | 1.713 ± 0.156 (0.379) |
+| CORAL | 2.092 ± 0.180 (0.063) | 1.175 ± 0.093 (0.377) | 1.404 ± 0.056 (0.199) | 2.118 ± 0.078 (0.106) |
+| AdaBN | 1.459 ± 0.266 (0.397) | 1.141 ± 0.029 (0.397) | 1.676 ± 0.350 (0.291) | – |
+| DANN | 1.586 ± 0.325 (0.240) | 1.361 ± 0.538 (0.236) | 1.293 ± 0.903 (0.511) | 1.600 ± 0.200 (0.200) |
+| Few-shot, 1 window | 0.532 ± 0.012 (0.821) | 0.585 ± 0.303 (0.798) | 0.137 ± 0.118 (0.951) | 0.551 ± 0.070 (0.814) |
+| Few-shot, 10 windows | 0.498 ± 0.070 (0.831) | 0.417 ± 0.041 (0.854) | 0.151 ± 0.084 (0.948) | 0.533 ± 0.091 (0.820) |
+| Few-shot, 50 windows | 0.253 ± 0.149 (0.908) | 0.252 ± 0.054 (0.909) | 0.129 ± 0.162 (0.956) | 0.352 ± 0.204 (0.877) |
 | Oracle | 0.000 ± 0.000 (1.000) | 0.000 ± 0.000 (1.000) | 0.001 ± 0.001 (0.999) | 0.000 ± 0.000 (1.000) |
 
 ### −60° to 30°
@@ -233,14 +233,14 @@ Mean error in metres over seeds 0, 1 and 2 (± standard deviation), with accurac
 | Method | TCN | TCN + antenna phase | CNN | Transformer |
 | --- | --- | --- | --- | --- |
 | Source only | 1.400 ± 0.000 (0.200) | 1.085 ± 0.335 (0.395) | 1.400 ± 0.000 (0.200) | 1.400 ± 0.000 (0.200) |
-| Standardise | 1.726 ± 0.062 (0.400) | 0.808 ± 0.353 (0.531) | 1.368 ± 0.113 (0.428) | 1.742 ± 0.054 (0.399) |
-| CORAL | 2.377 ± 0.141 (0.048) | 0.853 ± 0.309 (0.483) | 1.528 ± 0.096 (0.388) | 2.147 ± 0.113 (0.155) |
-| AdaBN | 1.938 ± 0.253 (0.243) | 1.343 ± 0.599 (0.333) | 1.588 ± 0.253 (0.271) | – |
-| DANN | 1.568 ± 0.308 (0.333) | 1.667 ± 0.902 (0.200) | 1.704 ± 0.103 (0.202) | 1.551 ± 0.446 (0.240) |
-| Few-shot, 1 window | 0.820 ± 0.529 (0.649) | 0.000 ± 0.001 (1.000) | 0.279 ± 0.327 (0.858) | 0.796 ± 0.440 (0.596) |
-| Few-shot, 10 windows | 0.252 ± 0.214 (0.843) | 0.000 ± 0.000 (1.000) | 0.124 ± 0.083 (0.938) | 0.504 ± 0.028 (0.698) |
-| Few-shot, 50 windows | 0.205 ± 0.176 (0.881) | 0.000 ± 0.000 (1.000) | 0.174 ± 0.161 (0.918) | 0.469 ± 0.041 (0.731) |
-| Oracle | 0.000 ± 0.000 (1.000) | 0.000 ± 0.000 (1.000) | 0.011 ± 0.009 (0.996) | 0.000 ± 0.000 (1.000) |
+| Standardise | 1.726 ± 0.062 (0.400) | 0.808 ± 0.353 (0.531) | 1.384 ± 0.091 (0.419) | 1.742 ± 0.054 (0.399) |
+| CORAL | 2.377 ± 0.141 (0.048) | 0.853 ± 0.309 (0.483) | 1.539 ± 0.096 (0.389) | 2.147 ± 0.113 (0.155) |
+| AdaBN | 1.602 ± 0.343 (0.403) | 1.494 ± 0.549 (0.252) | 1.571 ± 0.198 (0.295) | – |
+| DANN | 1.568 ± 0.308 (0.333) | 1.667 ± 0.902 (0.200) | 1.688 ± 0.655 (0.200) | 1.551 ± 0.446 (0.240) |
+| Few-shot, 1 window | 0.821 ± 0.529 (0.649) | 0.001 ± 0.001 (1.000) | 0.452 ± 0.573 (0.803) | 0.796 ± 0.440 (0.596) |
+| Few-shot, 10 windows | 0.253 ± 0.214 (0.843) | 0.000 ± 0.000 (1.000) | 0.117 ± 0.177 (0.943) | 0.504 ± 0.028 (0.698) |
+| Few-shot, 50 windows | 0.205 ± 0.176 (0.881) | 0.000 ± 0.000 (1.000) | 0.085 ± 0.104 (0.959) | 0.469 ± 0.041 (0.731) |
+| Oracle | 0.000 ± 0.000 (1.000) | 0.000 ± 0.000 (1.000) | 0.013 ± 0.009 (0.996) | 0.000 ± 0.000 (1.000) |
 
 ### k-NN
 
@@ -253,11 +253,11 @@ Mean error in metres over seeds 0, 1 and 2 (± standard deviation), with accurac
 
 ### Reading these tables
 
-- **The AdaBN rows need a re-run.** The version that produced them gave AdaBN its adaptation windows one class after another, which distorts the statistics it estimates. The method has been fixed, but its rows above still come from the old version and should not be relied on.
-- **Amplitude, no target labels.** Only one average beats 1.2 m: DANN with the CNN from 30° to −60°, where the three seeds gave 1.598, 0.324 and 1.194 m. A mean error of 1.400 m with 20 % accuracy is what always answering 2 m or 4 m gives.
-- **Antenna phase.** TCN with standardising is the only unlabelled method whose average beats 1.2 m in both directions, but one seed in each is above it. k-NN with standardising gives 0.667 m one way and 1.400 m the other. This is a lead to test on new recordings, not a finding.
+- **Amplitude, no target labels.** No average beats 1.2 m in either direction. A mean error of 1.400 m with 20 % accuracy is what always answering 2 m or 4 m gives.
+- **Antenna phase.** With the TCN, standardising and CORAL have averages below 1.2 m in both directions, but at least one seed of each is above it both ways. k-NN with standardising gives 0.667 m one way and 1.400 m the other. This is a lead to test on new recordings, not a finding.
+- **AdaBN.** An earlier version gave AdaBN its adaptation windows one class after another, which distorts the statistics it estimates. Corrected, it is still not reliable: it has a lower mean error than no adaptation in two of its six runs. With phase features from 30° to −60°, all three seeds beat 1.2 m (the worst is 1.172 m), at 40 % accuracy. In the opposite direction it averages 1.494 m. The three seeds share the same five test recordings, so their agreement is not independent evidence.
 - **Few-shot.** One window is 10 packets, or 4 ms. It comes from the recording that is then used for testing, so a model can succeed by recognising the recording. The oracle's perfect score has the same limit. Neither shows that a calibration would last to a later session.
-- **Sensitivity.** An earlier run with a different checkpoint rule changed some unlabelled results considerably, for example the CNN with standardising from 1.298 m to 1.670 m (30° to −60°). The conclusions above were the same.
+- **Sensitivity.** The unlabelled CNN results depend on small numerical differences. Between two runs that should differ only in AdaBN and a setting for repeatable GPU arithmetic, one seed of DANN went from 0.324 to 2.000 m (30° to −60°). In the earlier run, that seed had made DANN the only amplitude method with an average below 1.2 m. The TCN and Transformer rows stayed the same to within 0.001 m, apart from AdaBN. Before that, a different checkpoint rule had moved the CNN with standardising from 1.298 m to 1.670 m. The conclusions were the same each time.
 
 ## Transmitter angle
 
