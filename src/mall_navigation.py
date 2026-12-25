@@ -212,14 +212,17 @@ def evaluate(args) -> None:
 
 # Floor plans of one mall and the longest test walks on each floor, with the filter's position twice a second.
 def write_demo(args) -> None:
-    from mall_positioning import WalkableMap, follow_walk
+    from mall_positioning import MagneticMap, WalkableMap, follow_walk, split_walks
     traces, plans = load_mall(None, Path(args.cache))
     local = {t.name: t for t in traces if t.site == args.site}
     results = Path(args.results)
     with np.load(results / "predictions" / f"{args.site}_new-walk_{args.method}.npz") as z:
         found = {k: z[k] for k in z.files}
     choices = json.loads((results / "choices.json").read_text(encoding="utf-8"))
-    setting, stride = choices[f"{args.site}/new-walk/{args.method}"]["filter"], choices["step_length"][f"{args.site}/new-walk"]
+    setting, gait = choices[f"{args.site}/new-walk/{args.method}"]["filter"], choices["gait"][f"{args.site}/new-walk"]
+    setting = setting.get("+walk+magnetic", setting["+walk"])
+    here = [t for t in traces if t.site == args.site]
+    magnetic = MagneticMap(here, split_walks(here, "new-walk", json.loads((results / "config.json").read_text(encoding="utf-8")).get("split_seed", 0))[0])
     floors = [str(f) for f in found["floors"]]
     maps = {f: WalkableMap(plans[args.site, f]) for f in floors}
     shape = lambda ring: np.round(ring, 1).tolist()
@@ -232,7 +235,7 @@ def write_demo(args) -> None:
             t, mine = local[name], np.flatnonzero(found["walk"] == name)
             ask = np.arange(0, t.waypoints[-1, 0], 0.5)
             beacons_only = ~np.isin(found["time"][mine], [s[0] for s in t.wifi])
-            xy, fl = follow_walk(t, found["time"][mine], found["xy"][mine], found["sigma"][mine], maps, floors, found["floor"][mine], ask, setting, beacons_only, stride)
+            xy, fl = follow_walk(t, found["time"][mine], found["xy"][mine], found["sigma"][mine], maps, floors, found["floor"][mine], ask, setting, beacons_only, gait, magnetic=magnetic)
             ok = np.isfinite(xy[:, 0])
             records.append({"type": "walk", "floor": f, "t": ask[ok].tolist(), "est": np.round(xy[ok], 1).tolist(), "estFloor": fl[ok].tolist(),
                             "true": np.round(t.position(ask[ok]), 1).tolist()})
@@ -264,7 +267,7 @@ def main():
     e.add_argument("--cache", required=True)
     e.add_argument("--results", required=True, help="Output folder of mall_positioning.py")
     e.add_argument("--split", default="new-walk")
-    e.add_argument("--method", default="hybrid+walk")
+    e.add_argument("--method", default="hybrid+walk+magnetic")
     e.add_argument("--sites", nargs="+", default=["site1", "site2"])
     e.add_argument("--shops", type=int, default=5, help="Destinations tried on each floor")
     e.set_defaults(func=evaluate)

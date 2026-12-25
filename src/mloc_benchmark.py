@@ -37,7 +37,7 @@ import mall_data
 from csi_common import ensure_dir, save_json
 from mall_data import FloorPlan, Trace, mark_copies, parse_floor_plan, parse_trace, phone_of
 
-METHOD_VERSION = 2               # raise when results from before a change must not be mixed with new ones
+METHOD_VERSION = 3               # raise when results from before a change must not be mixed with new ones
 MIN_WALKS, MIN_FLOOR_WALKS = 20, 5
 EARLIEST = 1420070400            # 1 January 2015; an earlier clock is wrong and would look like another visit
 SPLITS = ["new-walk", "later-visit", "new-phone"]
@@ -265,11 +265,15 @@ def run(args) -> None:
             settings_site += (["--epochs", str(args.epochs)] if args.epochs else []) + (["--cpu"] if args.cpu else [])
             mall_positioning.run(mall_positioning.build_argparser().parse_args(settings_site))
             if "hybrid" in args.models:
-                try:
-                    mall_navigation.evaluate(argparse.Namespace(cache=str(out / "cache" / f"{site}.pkl"), results=str(folder), split="new-walk",
-                                                                method="hybrid+walk", sites=[site], shops=5))
-                except Exception as e:           # for example, a plan without shop names
-                    notes.append(f"{site}: directions not tested ({type(e).__name__}: {e})")
+                for method in ("hybrid+walk", "hybrid+walk+magnetic"):
+                    if not (folder / "predictions" / f"scores_new-walk_{method}.npy").exists():
+                        continue
+                    try:
+                        mall_navigation.evaluate(argparse.Namespace(cache=str(out / "cache" / f"{site}.pkl"), results=str(folder), split="new-walk",
+                                                                    method=method, sites=[site], shops=5))
+                    except Exception as e:       # for example, a plan without shop names
+                        notes.append(f"{site}: directions not tested ({type(e).__name__}: {e})")
+                        break
             ignored = json.loads((folder / "choices.json").read_text(encoding="utf-8")).get("walls_ignored", {}).get(site, [])
             notes += [f"{site}/{f}: the floor plan does not fit the walks, so walls were ignored" for f in ignored]
             save_json(folder / "done.json", {**describe(traces), "notes": notes, "seconds": time.time() - t0})
@@ -322,7 +326,7 @@ def summary(args, quiet: bool = False) -> None:
         print("No mall has finished yet")
         return
     labels = ["new-walk", "new-walk, limited Wi-Fi", "the same, beacons ignored", "later-visit", "new-phone"]
-    methods = [m + s for m in ("knn", "rf", "report", "signal", "hybrid") for s in ("", "+walk")]
+    methods = [m + s for m in ("knn", "rf", "report", "signal", "hybrid") for s in ("", "+walk", "+walk+magnetic")]
     error = {k: {s: float(m[k][:, 1].mean()) for s, m in malls.items() if k in m} for k in [(a, b) for a in labels for b in methods]}
 
     left_out = f" Left out: {', '.join(args.exclude)}." if args.exclude else ""
@@ -342,12 +346,19 @@ def summary(args, quiet: bool = False) -> None:
         lines.append(f"| {label} | {method} | {r['malls']} | {r['walks']} | {r['mean_error']} | {r['median_of_medians']:.2f} | {r['best_median']:.2f} to {r['worst_median']:.2f} | {r['within_5m']:.0%} | {r['right_floor']:.1%} |")
 
     # Differences within the same malls.
+    best = "hybrid+walk+magnetic" if any(error["new-walk", "hybrid+walk+magnetic"]) else "hybrid+walk"
+    limited, ignored = labels[1:3]
     pairs = [("Step tracking", ("new-walk", "hybrid+walk"), ("new-walk", "hybrid")), ("Hybrid - k-NN", ("new-walk", "hybrid+walk"), ("new-walk", "knn+walk")),
              ("New Transformer - report's", ("new-walk", "signal"), ("new-walk", "report")), ("New Transformer - k-NN", ("new-walk", "signal"), ("new-walk", "knn")),
-             ("Limited Wi-Fi: beacons used - ignored", ("new-walk, limited Wi-Fi", "hybrid+walk"), ("the same, beacons ignored", "hybrid+walk")),
-             ("Limited Wi-Fi - all Wi-Fi", ("new-walk, limited Wi-Fi", "hybrid+walk"), ("new-walk", "hybrid+walk")),
              ("Hybrid - new Transformer", ("new-walk", "hybrid+walk"), ("new-walk", "signal+walk")),
-             ("Later visit - same days", ("later-visit", "hybrid+walk"), ("new-walk", "hybrid+walk")), ("New phone - usual phones", ("new-phone", "hybrid+walk"), ("new-walk", "hybrid+walk"))]
+             ("Limited Wi-Fi: beacons used - ignored", (limited, "hybrid+walk"), (ignored, "hybrid+walk"))]
+    if best != "hybrid+walk":
+        pairs += [(f"Magnetic field: {name}", (label, best), (label, "hybrid+walk")) for name, label in
+                  (("new walks", "new-walk"), ("limited Wi-Fi", limited), ("beacons ignored", ignored), ("later visit", "later-visit"), ("new phone", "new-phone"))]
+        pairs += [("With the magnetic field: hybrid - k-NN", ("new-walk", best), ("new-walk", "knn+walk+magnetic")),
+                  ("With the magnetic field: beacons used - ignored", (limited, best), (ignored, best))]
+    pairs += [("Limited Wi-Fi - all Wi-Fi", (limited, best), ("new-walk", best)), ("Later visit - same days", ("later-visit", best), ("new-walk", best)),
+              ("New phone - usual phones", ("new-phone", best), ("new-walk", best))]
     lines += ["", "| Difference in mean error, same malls | Malls | Metres [95% CI] | Lower in |", "| --- | --- | --- | --- |"]
     for name, a, b in pairs:
         both = [s for s in error[a] if s in error[b]]
@@ -361,28 +372,28 @@ def summary(args, quiet: bool = False) -> None:
     # Phones the models had never seen, one line per kind.
     phones = defaultdict(list)
     for site, m in malls.items():
-        if ("new-phone", "hybrid+walk") in m:
+        if ("new-phone", best) in m:
             with open(out / "malls" / site / "walks.csv", newline="", encoding="utf-8") as f:
                 phone = {int(r["walk"]): r["phone"] for r in csv.DictReader(f)}
-            for r in m["new-phone", "hybrid+walk"]:
+            for r in m["new-phone", best]:
                 phones[phone[int(r[0])]].append((site, r[0], r[1], r[2]))
     if phones:
-        lines += ["", "| New phone (sensor names), hybrid+walk | Malls | Walks | Median error | Mean error | Right floor |", "| --- | --- | --- | --- | --- | --- |"]
+        lines += ["", f"| New phone (sensor names), {best} | Malls | Walks | Median error | Mean error | Right floor |", "| --- | --- | --- | --- | --- | --- |"]
         for name, r in sorted(phones.items(), key=lambda kv: -len(kv[1])):
             e = np.array([x[2] for x in r])
             lines.append(f"| {name} | {len({x[0] for x in r})} | {len({x[:2] for x in r})} | {np.median(e):.2f} | {e.mean():.2f} | {np.mean([x[3] for x in r]):.1%} |")
 
-    median = lambda s, label: f"{np.median(malls[s][label, 'hybrid+walk'][:, 1]):.2f}" if (label, "hybrid+walk") in malls[s] else "-"
+    median = lambda s, label: f"{np.median(malls[s][label, best][:, 1]):.2f}" if (label, best) in malls[s] else "-"
     lines += ["", "| Mall | Floors | Walks per floor | Beacons per scan | Wi-Fi scans per minute | New walk | Limited Wi-Fi | Beacons ignored | Later visit | New phone | Right direction |",
               "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |"]
     turns = []
     for s, i in info.items():
-        nav = out / "malls" / s / "navigation_new-walk_hybrid+walk.json"
+        nav = out / "malls" / s / f"navigation_new-walk_{best}.json"
         right = json.loads(nav.read_text(encoding="utf-8"))["right_direction"][0] if nav.exists() else None
         turns += [right] if right is not None else []
         lines.append(f"| {s} | {i['floors']} | {i['walks_per_floor']:.0f} | {i['beacons_heard_per_scan']:.1f} | {i['wifi_scans_per_minute']:.0f} | "
                      + " | ".join(median(s, label) for label in labels) + f" | {'-' if right is None else f'{right:.0%}'} |")
-    lines += ["", "Median error in metres for hybrid+walk in each mall."]
+    lines += ["", f"Median error in metres and right directions for {best} in each mall."]
     if turns:
         lines.append(f"Right direction to a shop, new walks: {across([100 * t for t in turns])} percent over {len(turns)} malls.")
     skipped = json.loads((out / "skipped.json").read_text(encoding="utf-8")) if (out / "skipped.json").exists() else []
@@ -491,7 +502,7 @@ def main(argv: Iterable[str] = None) -> None:
         if name != "inventory":
             c.add_argument("--exclude", nargs="+", help="Leave these malls out of the combined tables")
         if name == "explain":
-            c.add_argument("--method", default="hybrid+walk")
+            c.add_argument("--method", default="hybrid+walk+magnetic")
         if name == "run":
             c.add_argument("--models", nargs="+", default=["knn", "report", "signal", "hybrid"])
             c.add_argument("--sites", nargs="+", help="Only these malls")

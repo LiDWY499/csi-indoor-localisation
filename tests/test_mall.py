@@ -227,14 +227,15 @@ def test_a_split_does_not_depend_on_the_splits_before_it(tmp_path, monkeypatch):
     assert alone["later-visit", "knn+walk"]["mean_m"] == second["later-visit", "knn+walk"]["mean_m"]
 
 
-def test_step_length_is_learnt_from_training_walks():
+def test_step_length_and_plan_direction_are_learnt_from_training_walks():
     traces = [make_walk(k) for k in range(10)]
-    middle, spread = mp.step_length(traces, list(range(10)))
-    assert middle == pytest.approx(0.65, abs=0.03) and spread == 0.1
-    for t in traces:                                             # a detector that finds every step twice
-        t.steps = np.repeat(t.steps, 2, axis=0)
-    assert mp.step_length(traces, list(range(10)))[0] == pytest.approx(0.33, abs=0.02)
-    assert mp.step_length(traces, [0, 1]) == (0.6, 0.2)          # too few walks to learn from
+    length, spread, turn, turn_spread = mp.learn_gait(traces, list(range(10)))
+    assert length == pytest.approx(0.65, abs=0.03) and spread == 0.1 and turn == pytest.approx(0, abs=0.02) and turn_spread == 0.1
+    for t in traces:                                             # a detector that finds every step twice, and a plan turned by 170 degrees
+        t.steps = np.repeat(t.steps, 2, axis=0) - [0, 0, np.radians(170)]
+    length, _, turn, _ = mp.learn_gait(traces, list(range(10)))
+    assert length == pytest.approx(0.33, abs=0.02) and np.degrees(turn) == pytest.approx(170, abs=1)
+    assert mp.learn_gait(traces, [0, 1]) == mp.USUAL_GAIT        # too few walks to learn from
 
 
 def test_filter_follows_a_phone_without_motion_data():
@@ -296,3 +297,65 @@ def test_old_caches_are_refused(tmp_path):
         md.load_mall(None, tmp_path / "old.pkl")
     md.save_cache(tmp_path / "new.pkl", [make_walk(0)], {})
     assert len(md.load_mall(None, tmp_path / "new.pkl")[0]) == 1
+
+
+# ---------------------------------------------------------------- magnetic field
+
+# A field that changes along the corridor, read by a phone that is off by a constant.
+def add_magnetic(t, off=0.0):
+    when = np.arange(0, t.waypoints[-1, 0], 0.2)
+    x = t.position(when)[:, 0]
+    t.magnetic = np.column_stack([when, -35 + 12 * np.sin(x / 2.5) + off, 25 + 9 * np.cos(x / 4) - off])
+    return t
+
+
+def test_magnetic_strength_ignores_how_the_phone_is_held():
+    from scipy.spatial.transform import Rotation
+    rng, time = np.random.default_rng(0), np.arange(0, 10, 0.02)
+    turned = Rotation.random(random_state=1)
+    field = np.array([5.0, 20.0, -40.0])                                     # east, north, up
+    for r in (Rotation.identity(), turned):                                  # r takes phone axes to world axes
+        q = r.as_quat()
+        q = q if q[3] >= 0 else -q
+        mag = np.column_stack([time, r.inv().apply(np.tile(field, (len(time), 1))) + rng.normal(0, 0.1, (len(time), 3))])
+        out = md.magnetic_strength(mag, np.column_stack([time, np.tile(q[:3], (len(time), 1))]))
+        assert np.allclose(out[:, 1:].mean(axis=0), [-40, np.hypot(5, 20)], atol=0.1)
+    assert len(md.magnetic_strength(np.zeros((0, 4)), np.zeros((0, 4)))) == 0
+
+
+def test_magnetic_map_corrects_wrong_steps():
+    traces = [add_magnetic(make_walk(k), off=[-4, 0, 4][k % 3]) for k in range(30)]
+    where, maps, gain = mp.MagneticMap(traces, list(range(20))), {"F1": mp.WalkableMap(make_plan())}, []
+    assert 5 < where.offset.min() and where.offset.max() < 40                # the phones differ by 0 to 8, squared and averaged
+    for t in traces[20:]:
+        first, ask = np.array([1.0]), np.arange(10, 24, 2.0)                 # one signal at the start, then steps alone
+        run = lambda s: mp.follow_walk(t, first, t.position(first), np.array([1.5]), maps, ["F1"], np.ones((1, 1)), ask,
+                                       {"trust": 1.0, "drift": 0.3, "walls": True, **s}, gait=(0.5, 0.15, 0.0, 0.2), magnetic=where)[0]
+        gain.append([np.linalg.norm(run(s) - t.position(ask), axis=1).mean() for s in ({}, {"magnetic": 0.3})])
+    without, with_field = np.mean(gain, axis=0)
+    assert with_field < 0.6 * without
+
+
+def test_magnetic_readings_are_not_used_early():
+    traces = [add_magnetic(make_walk(k)) for k in range(12)]
+    where, maps, t = mp.MagneticMap(traces, list(range(10))), {"F1": mp.WalkableMap(make_plan())}, traces[11]
+    when = np.array([s[0] for s in t.scans])
+    run = lambda: mp.follow_walk(t, when, t.position(when), np.full(len(when), 4.0), maps, ["F1"], np.ones((len(when), 1)), when[:6] + 0.5,
+                                 {"trust": 0.4, "drift": 0.3, "walls": True, "magnetic": 0.3}, magnetic=where)[0]
+    before = run()
+    t.magnetic[t.magnetic[:, 0] > when[5] + 0.5, 1:] += 50
+    assert np.allclose(before, run())
+
+
+def test_benchmark_adds_the_magnetic_field_without_changing_the_rest(tmp_path, monkeypatch):
+    plain, choices = run_benchmark(monkeypatch, tmp_path / "a", [make_walk(k) for k in range(40)], ["new-walk"])
+    traces = [add_magnetic(make_walk(k)) for k in range(40)]
+    rows, with_field = run_benchmark(monkeypatch, tmp_path / "b", traces, ["new-walk"])
+    assert set(rows) - set(plain) == {(s, "knn+walk+magnetic") for s in ("new-walk", "new-walk, limited Wi-Fi", "the same, beacons ignored")}
+    assert all(rows[k] == plain[k] for k in plain)
+    assert with_field["site1/new-walk/knn"]["filter"]["+walk"] == choices["site1/new-walk/knn"]["filter"]["+walk"]
+    for i in mp.split_walks(traces, "new-walk", 0)[2]:                       # spoil the field in the test walks only
+        traces[i].magnetic[:, 1:] = 0
+    spoiled, same = run_benchmark(monkeypatch, tmp_path / "c", traces, ["new-walk"])
+    assert same == with_field
+    assert spoiled["new-walk", "knn+walk+magnetic"] != rows["new-walk", "knn+walk+magnetic"]

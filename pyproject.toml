@@ -1,0 +1,30 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "indoorpos"
+version = "0.1.0"
+description = "Position a phone inside a building from Wi-Fi, Bluetooth beacons, steps and the magnetic field, and measure how well it works"
+readme = "docs/TOOL.md"
+requires-python = ">=3.10"
+authors = [{ name = "Derek Li" }]
+dependencies = ["numpy", "scipy", "joblib", "matplotlib", "torch", "h5py", "scikit-learn<1.11"]
+
+[project.optional-dependencies]
+test = ["pytest", "openpyxl"]
+
+[project.scripts]
+indoorpos = "indoorpos:main"
+
+# The research scripts import each other by file name, so they are installed as plain modules.
+[tool.setuptools]
+package-dir = { "" = "src" }
+py-modules = [
+    "indoorpos", "simulate_building", "mall_data", "mall_positioning", "mall_navigation", "mloc_benchmark",
+    "csi_common", "csi_training", "matched_benchmark", "transformer_csi_tuned",
+    "cnn_csi_windowed", "tcn_csi_windowed", "classical_csi_baselines_windowed",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

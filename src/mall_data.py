@@ -4,8 +4,8 @@ from __future__ import annotations
 # in Hangzhou (https://github.com/location-competition/indoor-location-competition-20, MIT licence).
 #
 # Each trace is one walk on one floor. A surveyor tapped their true position at waypoints, in metres on the
-# floor plan. This script keeps what a navigation app could use: Wi-Fi scans, iBeacon signals, and steps
-# with a heading, worked out from the motion sensors.
+# floor plan. This script keeps what a navigation app could use: Wi-Fi scans, iBeacon signals, the magnetic
+# field, and steps with a heading, worked out from the motion sensors.
 import argparse
 import json
 import pickle
@@ -24,7 +24,7 @@ from scipy.signal import find_peaks
 CHINA = timezone(timedelta(hours=8))
 MAX_SIGNAL_AGE = 10.0      # seconds; Android repeats old Wi-Fi results, and older ones describe earlier places
 BEACON_WINDOW = 4.0        # seconds of Bluetooth beacon readings averaged into one scan
-CACHE_FORMAT = 3           # raise when Trace or the way scans and steps are made changes
+CACHE_FORMAT = 4           # raise when Trace or the way scans and steps are made changes
 WIFI_GAP = 3.0             # after this long without Wi-Fi, beacons alone make a scan, every two seconds
 
 
@@ -43,6 +43,7 @@ class Trace:
     beacon_names: List[str] = field(default_factory=list)                                        # sorted
     copy_of: str = ""              # name of an identical recording earlier in the dataset
     steps: np.ndarray = None       # time, acceleration swing, heading (radians clockwise from map north)
+    magnetic: np.ndarray = None    # time, vertical and horizontal strength in microtesla
 
     # True position at any time, assuming steady walking between waypoints.
     def position(self, t) -> np.ndarray:
@@ -108,6 +109,23 @@ def find_steps(acc: np.ndarray, rot: np.ndarray) -> np.ndarray:
     return steps[np.isfinite(steps[:, 0])]
 
 
+# Strength of the magnetic field along gravity and across it, five times a second, each value averaged over the
+# 0.4 s before it. Both stay the same however the phone is turned; the direction of the field does not.
+def magnetic_strength(mag: np.ndarray, rot: np.ndarray) -> np.ndarray:
+    if len(mag) < 10 or len(rot) < 2:
+        return np.zeros((0, 3))
+    x, y, z = (np.interp(mag[:, 0], rot[:, 0], rot[:, k]) for k in (1, 2, 3))
+    w = np.sqrt(np.maximum(0, 1 - x * x - y * y - z * z))
+    up = np.column_stack([2 * (x * z - y * w), 2 * (y * z + x * w), 1 - 2 * (x * x + y * y)])
+    vertical = (up * mag[:, 1:4]).sum(axis=1)
+    horizontal = np.sqrt(np.maximum(0, (mag[:, 1:4] ** 2).sum(axis=1) - vertical ** 2))
+    grid = np.arange(mag[0, 0] + 0.4, mag[-1, 0], 0.2)
+    a, b = np.searchsorted(mag[:, 0], grid - 0.4, side="right"), np.searchsorted(mag[:, 0], grid, side="right")
+    total = np.vstack([np.zeros(2), np.cumsum(np.column_stack([vertical, horizontal]), axis=0)])
+    ok = b > a
+    return np.column_stack([grid[ok], (total[b[ok]] - total[a[ok]]) / (b - a)[ok, None]])
+
+
 def local_day(seconds: float) -> str:
     return datetime.fromtimestamp(seconds, CHINA).strftime("%Y-%m-%d")
 
@@ -129,7 +147,7 @@ def read_trace(path: Path) -> Trace:
 
 
 def parse_trace(lines: Iterable[str], site: str, floor: str, name: str) -> Trace:
-    way, acc, rot, wifi, beacons, header = [], [], [], defaultdict(list), [], []
+    way, acc, rot, mag, wifi, beacons, header = [], [], [], [], defaultdict(list), [], []
     for line in lines:
         if line[0] == "#":
             header.append(line)
@@ -143,6 +161,8 @@ def parse_trace(lines: Iterable[str], site: str, floor: str, name: str) -> Trace
                 acc.append((int(a[0]), float(a[2]), float(a[3]), float(a[4])))
             elif kind == "TYPE_ROTATION_VECTOR":
                 rot.append((int(a[0]), float(a[2]), float(a[3]), float(a[4])))
+            elif kind == "TYPE_MAGNETIC_FIELD":
+                mag.append((int(a[0]), float(a[2]), float(a[3]), float(a[4])))
             elif kind == "TYPE_WIFI":
                 # The network name can contain tabs, so read from the end.
                 wifi[int(a[0])].append((sys.intern(a[-4]), float(a[-3]), (int(a[0]) - int(a[-1])) / 1000))
@@ -156,25 +176,26 @@ def parse_trace(lines: Iterable[str], site: str, floor: str, name: str) -> Trace
         raise ValueError(f"{site}/{floor}/{name}: fewer than two waypoints")
     way = np.array(sorted(way), dtype=float)
     start = way[0, 0]
-    rel = lambda rows: np.array(rows, dtype=float).reshape(-1, 4) - np.array([start, 0, 0, 0]) if rows else np.zeros((0, 4))
-    acc, rot = rel(acc) / [1000, 1, 1, 1], rel(rot) / [1000, 1, 1, 1]
+    rel = lambda rows: (np.array(rows, dtype=float).reshape(-1, 4) - [start, 0, 0, 0]) / [1000, 1, 1, 1]
     way[:, 0] = (way[:, 0] - start) / 1000
+    scans = [((t - start) / 1000, seen) for t, seen in sorted(wifi.items())]
+    return make_trace(site, floor, name, phone_of(header), start / 1000, way, rel(acc), rel(rot), rel(mag), scans,
+                      [((t - start) / 1000, b, rssi) for t, b, rssi in sorted(beacons)])
 
-    trace = Trace(site, floor, name, phone_of(header), local_day(start / 1000),
-                  start / 1000, way, steps=find_steps(acc, rot))
-    beacons.sort()
-    b_time = np.array([b[0] for b in beacons], dtype=float)
+
+# Put one recording together. All times are seconds from `start`, which is Unix time. `wifi` lists each scan with its
+# (access point, RSSI, age) readings, and `beacons` lists (time, beacon, RSSI) in order of time.
+def make_trace(site: str, floor: str, name: str, phone: str, start: float, way: np.ndarray, acc: np.ndarray, rot: np.ndarray, mag: np.ndarray,
+               wifi: List[Tuple[float, List[Tuple[str, float, float]]]], beacons: List[Tuple[float, str, float]]) -> Trace:
+    trace = Trace(site, floor, name, phone, local_day(start), start, way, steps=find_steps(acc, rot), magnetic=magnetic_strength(mag, rot))
     trace.beacon_names = sorted({b[1] for b in beacons})
     code = {b: k for k, b in enumerate(trace.beacon_names)}
-    trace.beacons = ((b_time - start) / 1000, np.array([code[b[1]] for b in beacons], dtype=np.int32), np.array([b[2] for b in beacons], dtype=float))
-    for t in sorted(wifi):
-        seen: Dict[str, Tuple[float, float]] = {}
-        for ap, rssi, age in wifi[t]:
-            if age <= MAX_SIGNAL_AGE:
-                seen[ap] = (rssi, max(age, 0.0))
+    trace.beacons = (np.array([b[0] for b in beacons], dtype=float), np.array([code[b[1]] for b in beacons], dtype=np.int32), np.array([b[2] for b in beacons], dtype=float))
+    for t, readings in wifi:
+        seen: Dict[str, Tuple[float, float]] = {ap: (rssi, max(age, 0.0)) for ap, rssi, age in readings if age <= MAX_SIGNAL_AGE}
         if seen:
             values = np.array(list(seen.values()), dtype=np.float32)
-            trace.wifi.append(((t - start) / 1000, list(seen), values[:, 0], values[:, 1]))
+            trace.wifi.append((t, list(seen), values[:, 0], values[:, 1]))
     trace.scans = build_scans(trace)
     return trace
 

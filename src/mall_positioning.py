@@ -9,6 +9,7 @@ from __future__ import annotations
 #   signal   a Transformer that reads a scan as a set of signals, so it copes with any number of access points
 #   hybrid   weighted average of knn and signal positions, with the floor from signal
 # Each can then be followed by a particle filter (+walk), which adds steps, heading and the floor plan.
+# +walk+magnetic also compares the magnetic field at every step with a map of it made from the training walks.
 #
 # - Whole walks are held out. "new-walk" holds out a random fifth of the walks. "later-visit" trains on the
 #   first visits and tests on walks at least a week later, on floors surveyed before. "new-phone" trains on
@@ -26,6 +27,7 @@ import csv
 import json
 import time
 from collections import Counter
+from dataclasses import replace
 from datetime import date
 from pathlib import Path
 from typing import Dict, List, Tuple
@@ -34,6 +36,8 @@ import numpy as np
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
+from joblib import Parallel, delayed
+from scipy.spatial import cKDTree
 
 import transformer_csi_tuned as report_transformer
 from csi_common import ensure_dir, save_json
@@ -176,7 +180,7 @@ def build_vocab(traces: List[Trace], ids: List[int], min_walks: int) -> Dict[str
 # Each returns, for every scan: position, expected error in metres, and floor probabilities.
 
 # Scans with Wi-Fi are compared with training scans that have Wi-Fi, and beacons alone with beacons alone.
-def fit_knn(train: Scans, val: Scans, n_floors: int, seed: int, args):
+def fit_knn(train: Scans, val: Scans, n_floors: int, seed: int, args, ks: List[int] = None):
     X = train.vectors()
     norm = np.linalg.norm(X, axis=1)
     pools = [np.flatnonzero(train.no_wifi == b) for b in (False, True)]
@@ -202,6 +206,8 @@ def fit_knn(train: Scans, val: Scans, n_floors: int, seed: int, args):
                 xy[rows] = (train.xy[near] * on[:, :, None]).sum(axis=1) / on.sum(axis=1, keepdims=True)
         return xy, None, floor
 
+    if ks is not None:                             # chosen before
+        return (lambda s: predict(s, ks)), {"k": ks}
     choices = (3, 5, 10, 20, 40)
     errors = [np.linalg.norm(predict(val, [k, k])[0] - val.xy, axis=1) for k in choices]
     ks = [choices[int(np.argmin([e[val.no_wifi == b].mean() for e in errors]))] if (val.no_wifi == b).any() else 10 for b in (False, True)]
@@ -351,32 +357,92 @@ class WalkableMap:
         return ok
 
 
-# Metres covered per detected step in the given walks, and how much walks differ (as a share of it). Phones and
-# walkers differ too much for one fixed value: 0.6 m in the first two malls, 0.43 m in the third.
-def step_length(traces: List[Trace], ids: List[int]) -> Tuple[float, float]:
-    found = []
+Gait = Tuple[float, float, float, float]      # step length and its spread (a share of it); turn of the plan and its spread (radians)
+USUAL_GAIT: Gait = (0.6, 0.2, 0.0, 0.2)
+
+
+# Learn from the given walks how far a detected step goes and how far the floor plan is turned from north.
+# Phones, walkers and plans differ too much for fixed values: a step is 0.6 m in the first two malls and 0.43 m
+# in the third, whose plan is turned by 11 degrees.
+def learn_gait(traces: List[Trace], ids: List[int]) -> Gait:
+    middle = lambda v, low, high: (float(np.median(v)), float(np.clip(1.4826 * np.median(np.abs(v - np.median(v))), low, high)))
+    lengths, turns = [], []
     for i in ids:
-        w, s = traces[i].waypoints, traces[i].steps[:, 0]
-        n = ((s > w[0, 0]) & (s <= w[-1, 0])).sum()
+        w, steps = traces[i].waypoints, traces[i].steps
+        n = ((steps[:, 0] > w[0, 0]) & (steps[:, 0] <= w[-1, 0])).sum()
         if n >= 10:
-            found.append(np.linalg.norm(np.diff(w[:, 1:], axis=0), axis=1).sum() / n)
-    if len(found) < 5:
-        return 0.6, 0.2
-    middle = float(np.median(found))
-    return middle, float(np.clip(1.4826 * np.median(np.abs(np.array(found) - middle)) / middle, 0.1, 0.3))
+            lengths.append(np.linalg.norm(np.diff(w[:, 1:], axis=0), axis=1).sum() / n)
+        total = 0
+        for (a, *start), (b, *end) in zip(w, w[1:]):      # heading of the steps against the straight line walked
+            leg, here = np.subtract(end, start), (steps[:, 0] > a) & (steps[:, 0] <= b)
+            if np.hypot(*leg) >= 3 and here.sum() >= 4:
+                total += np.exp(1j * (np.arctan2(*leg) - steps[here, 2])).sum()
+        if total:
+            turns.append(total / abs(total))
+    step, turn = USUAL_GAIT[:2], USUAL_GAIT[2:]
+    if len(lengths) >= 5:
+        length, spread = middle(np.array(lengths), 0, np.inf)
+        step = length, float(np.clip(spread / length, 0.1, 0.3))
+    if len(turns) >= 5:
+        centre = np.angle(np.mean(turns))
+        off, spread = middle(np.angle(np.array(turns) * np.exp(-1j * centre)), 0.1, 0.4)
+        turn = float(centre + off), spread
+    return (*step, *turn)
+
+
+class MagneticMap:
+    """Mean and spread of the magnetic field on a one-metre grid of each floor, from the training walks."""
+
+    def __init__(self, traces: List[Trace], ids: List[int]):
+        self.grids, away = {}, []
+        for f in sorted({traces[i].floor for i in ids}):
+            use = [i for i in ids if traces[i].floor == f and traces[i].magnetic is not None and len(traces[i].magnetic)]
+            seen = {i: traces[i].magnetic[(traces[i].magnetic[:, 0] >= 0) & (traces[i].magnetic[:, 0] <= traces[i].waypoints[-1, 0])][::2] for i in use}
+            use = [i for i in use if len(seen[i])]
+            if len(use) < 3:
+                continue
+            at, value = np.concatenate([traces[i].position(seen[i][:, 0]) for i in use]), np.concatenate([seen[i][:, 1:] for i in use])
+            walk = np.repeat(use, [len(seen[i]) for i in use])
+            low = at.min(axis=0) - 3
+            shape = tuple(np.ceil(at.max(axis=0) + 3 - low).astype(int))
+            centres = np.stack(np.meshgrid(*[np.arange(n) + 0.5 for n in shape], indexing="ij"), axis=-1).reshape(-1, 2) + low
+            tree, usual, spread = cKDTree(at), value.mean(axis=0), value.var(axis=0) + 4
+            near, which = tree.query(centres, k=min(40, len(at)))
+            w = (np.exp(-near ** 2 / 2) * (near < 2.5))[..., None]
+            total = w.sum(axis=1)
+            mean = ((w * value[which]).sum(axis=1) + 0.3 * usual) / (total + 0.3)      # the floor's average where nobody walked
+            noise = ((w * (value[which] - mean[:, None]) ** 2).sum(axis=1) + 0.3 * spread) / (total + 0.3) + 4 + spread * np.exp(-total)
+            self.grids[f] = low, np.array(shape), mean.reshape(*shape, 2), noise.reshape(*shape, 2), usual, spread
+            # How far a whole walk lies above or below the other walks: phones are calibrated differently.
+            near, which = tree.query(at, k=min(40, len(at)))
+            w = (np.exp(-near ** 2 / 2) * (near < 2.5) * (walk[which] != walk[:, None]))[..., None]
+            total, ok = w.sum(axis=1), w.sum(axis=(1, 2)) > 1
+            off = value[ok] - (w * value[which]).sum(axis=1)[ok] / total[ok]
+            away += [off[walk[ok] == i].mean(axis=0) for i in use if (walk[ok] == i).sum() >= 5]
+        self.offset = np.mean(np.square(away), axis=0) if len(away) >= 5 else np.array([25.0, 25.0])      # variance
+
+    def at(self, floor: str, xy: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
+        low, shape, mean, noise, usual, spread = self.grids[floor]
+        c = np.floor(xy - low).astype(int)
+        ok = ((c >= 0) & (c < shape)).all(axis=1)[:, None]
+        c = np.clip(c, 0, shape - 1)
+        return np.where(ok, mean[c[:, 0], c[:, 1]], usual), np.where(ok, noise[c[:, 0], c[:, 1]], spread)
 
 
 # Follow one walk. Particles move with each step and are re-weighted by each signal estimate. Returns the
-# position at each requested time, using only what came before it. `stride` is the step length and its spread.
+# position at each requested time, using only what came before it. `gait` comes from learn_gait.
+# With `magnetic`, each particle also learns how far this phone reads above or below the map.
 def follow_walk(trace: Trace, when: np.ndarray, xy: np.ndarray, sigma: np.ndarray, maps: Dict[str, WalkableMap], floors: List[str],
-                floor_prob: np.ndarray, ask: np.ndarray, setting: Dict, no_wifi: np.ndarray = None, stride: Tuple[float, float] = (0.6, 0.2),
-                n: int = 500, seed: int = 0) -> Tuple[np.ndarray, np.ndarray]:
+                floor_prob: np.ndarray, ask: np.ndarray, setting: Dict, no_wifi: np.ndarray = None, gait: Gait = USUAL_GAIT,
+                n: int = 500, seed: int = 0, magnetic: MagneticMap = None) -> Tuple[np.ndarray, np.ndarray]:
     rng = np.random.default_rng(seed)
     out, out_floor = np.full((len(ask), 2), np.nan), np.full(len(ask), -1)
     moved_since, still = 1, 0.2                   # readings repeated while standing still say little that is new
     events = sorted([(t, 1, i) for i, t in enumerate(when)] + [(s[0], 0, i) for i, s in enumerate(trace.steps)] + [(t, 2, i) for i, t in enumerate(ask)])
     no_wifi = np.zeros(len(when), dtype=bool) if no_wifi is None else no_wifi
     p, floor_score, waiting = None, np.zeros(len(floors)), True      # waiting for the first Wi-Fi scan
+    field = trace.magnetic if magnetic is not None and setting.get("magnetic") and trace.magnetic is not None else np.zeros((0, 3))
+    reading = np.searchsorted(field[:, 0], trace.steps[:, 0], side="right") - 1      # the latest one at each step
     blind, before = not len(trace.steps), 0.0                        # a recording without motion data: anyone may be walking
     for t, kind, i in events:
         if kind == 1:
@@ -384,7 +450,8 @@ def follow_walk(trace: Trace, when: np.ndarray, xy: np.ndarray, sigma: np.ndarra
             if p is None or (waiting and not no_wifi[i]):      # beacons can start a walk, but Wi-Fi starts it better
                 waiting = bool(no_wifi[i])
                 p = xy[i] + rng.normal(0, sigma[i] / 1.5, (n, 2))
-                turn, length, w = rng.normal(0, 0.2, n), stride[0] * np.maximum(rng.normal(1, stride[1], n), 0.2), np.full(n, 1 / n)
+                turn, length, w = rng.normal(gait[2], gait[3], n), gait[0] * np.maximum(rng.normal(1, gait[1], n), 0.2), np.full(n, 1 / n)
+                off, unsure = np.zeros((n, 2)), np.tile(magnetic.offset, (n, 1)) if len(field) else np.zeros((n, 2))
                 before = t
                 continue
             if blind:
@@ -394,8 +461,7 @@ def follow_walk(trace: Trace, when: np.ndarray, xy: np.ndarray, sigma: np.ndarra
             moved_since = 0
             w /= w.sum()
             if 1 / (w ** 2).sum() < n / 2:
-                pick = np.searchsorted(np.cumsum(w), (rng.random() + np.arange(n)) / n).clip(max=n - 1)
-                p, turn, length, w = p[pick] + rng.normal(0, 0.15, (n, 2)), turn[pick] + rng.normal(0, 0.02, n), length[pick], np.full(n, 1 / n)
+                p, turn, length, w, off, unsure = resample(p, turn, length, w, off, unsure, rng)
         elif kind == 0 and p is not None:
             moved_since = 1
             angle = trace.steps[i, 2] + turn + rng.normal(0, 0.1, n)
@@ -406,9 +472,27 @@ def follow_walk(trace: Trace, when: np.ndarray, xy: np.ndarray, sigma: np.ndarra
                 w = np.where(hit, w * 0.05, w)      # walking into a shop is unlikely, not impossible
                 w /= w.sum()
             p = moved
+            # Steps that share a time are the start of a run; only the last of them is where the phone is now.
+            here, last = floors[int(floor_score.argmax())], i + 1 == len(trace.steps) or trace.steps[i + 1, 0] > t
+            if len(field) and last and here in magnetic.grids and reading[i] >= 0 and t - field[reading[i], 0] < 1:
+                mean, noise = magnetic.at(here, p)
+                miss, total = field[reading[i], 1:] - mean - off, unsure + noise
+                w = w * np.exp(-setting["magnetic"] / 2 * (miss ** 2 / total + np.log(total)).sum(axis=1)) + 1e-300
+                w /= w.sum()
+                gain = setting["magnetic"] * unsure / (setting["magnetic"] * unsure + noise)
+                off, unsure = off + gain * miss, unsure * (1 - gain)
+                if 1 / (w ** 2).sum() < n / 2:
+                    p, turn, length, w, off, unsure = resample(p, turn, length, w, off, unsure, rng)
         elif kind == 2 and p is not None:
             out[i], out_floor[i] = (p * w[:, None]).sum(axis=0), floor_score.argmax()
     return out, out_floor
+
+
+# Keep likely particles, drop unlikely ones, and spread the copies a little.
+def resample(p, turn, length, w, off, unsure, rng):
+    n = len(p)
+    pick = np.searchsorted(np.cumsum(w), (rng.random() + np.arange(n)) / n).clip(max=n - 1)
+    return p[pick] + rng.normal(0, 0.15, (n, 2)), turn[pick] + rng.normal(0, 0.02, n), length[pick], np.full(n, 1 / n), off[pick], unsure[pick]
 
 
 SETTINGS = [{"trust": a, "drift": b, "walls": c} for a in (0.15, 0.4, 1.0) for b in (0.1, 0.3, 0.6) for c in (False, True)]
@@ -416,25 +500,71 @@ SETTINGS = [{"trust": a, "drift": b, "walls": c} for a in (0.15, 0.4, 1.0) for b
 
 # ---------------------------------------------------------------- scoring at waypoints
 
-def score_walks(traces, ids, scans: Scans, prediction, typical: List[float], maps, floors, setting=None, stride=(0.6, 0.2), seed: int = 0):
+# Walk number, error, right floor?, estimate and time at each waypoint of one walk. Without a filter setting,
+# the latest scan so far is the estimate. `signals` is time, position, uncertainty, floor probabilities and no-Wi-Fi of its scans.
+def score_walk(i: int, t: Trace, signals, maps, floors, setting, gait, seed: int, magnetic) -> np.ndarray:
+    when, xy, sigma, prob, no_wifi = signals
+    ask = t.waypoints[:, 0]
+    if setting is None:
+        last = np.searchsorted(when, ask, side="right") - 1
+        ok = last >= 0
+        est, fl = np.full((len(ask), 2), np.nan), np.full(len(ask), -1)
+        est[ok], fl[ok] = xy[last[ok]], prob[last[ok]].argmax(axis=1)
+    else:
+        est, fl = follow_walk(t, when, xy, sigma, maps, floors, prob, ask, setting, no_wifi, gait, seed=seed, magnetic=magnetic)
+    ok = np.isfinite(est[:, 0])                    # nothing can be said before the first scan
+    return np.column_stack([np.full(ok.sum(), i), np.linalg.norm(est - t.waypoints[:, 1:], axis=1)[ok], fl[ok] == floors.index(t.floor), est[ok], ask[ok]])
+
+
+# The walks that have a scan, each with its own signals.
+def walk_by_walk(traces, ids, scans: Scans, prediction, typical: List[float]) -> List[Tuple]:
     xy, sigma, prob = prediction
     sigma = np.asarray(typical)[scans.kind] if sigma is None else sigma
-    rows = []
-    for i in ids:
-        t, mine = traces[i], np.flatnonzero(scans.walk == i)
-        if not len(mine):
-            continue
-        ask = t.waypoints[:, 0]
-        if setting is None:                            # the latest scan so far
-            last = np.searchsorted(scans.time[mine], ask, side="right") - 1
-            ok = last >= 0
-            est, fl = np.full((len(ask), 2), np.nan), np.full(len(ask), -1)
-            est[ok], fl[ok] = xy[mine[last[ok]]], prob[mine[last[ok]]].argmax(axis=1)
-        else:
-            est, fl = follow_walk(t, scans.time[mine], xy[mine], sigma[mine], maps, floors, prob[mine], ask, setting, scans.no_wifi[mine], stride, seed=seed)
-        ok = np.isfinite(est[:, 0])                    # nothing can be said before the first scan
-        rows.append(np.column_stack([np.full(ok.sum(), i), np.linalg.norm(est - t.waypoints[:, 1:], axis=1)[ok], fl[ok] == floors.index(t.floor), est[ok], ask[ok]]))
+    found = ((i, np.flatnonzero(scans.walk == i)) for i in ids)
+    return [(i, traces[i], (scans.time[m], xy[m], sigma[m], prob[m], scans.no_wifi[m])) for i, m in found if len(m)]
+
+
+def score_walks(traces, ids, scans: Scans, prediction, typical: List[float], maps, floors, setting=None, gait=USUAL_GAIT, seed: int = 0, magnetic=None):
+    rows = [score_walk(*w, maps, floors, setting, gait, seed, magnetic) for w in walk_by_walk(traces, ids, scans, prediction, typical)]
     return np.concatenate(rows) if rows else np.zeros((0, 6))
+
+
+# Sum of errors and number of waypoints for each setting, over some walks.
+def errors_of(walks: List[Tuple], settings: List[Dict], *rest) -> np.ndarray:
+    return np.array([[(r := np.concatenate([score_walk(*w, *rest[:2], s, *rest[2:])[:, 1] for w in walks])).sum(), len(r)] for s in settings])
+
+
+# Mean error of each setting over the walks of each case, added up over the cases.
+def compare_settings(cases: List[List[Tuple]], settings: List[Dict], jobs: int, *rest) -> np.ndarray:
+    slim = lambda w: (w[0], replace(w[1], wifi=[], scans=[], beacons=None), w[2])      # what the filter needs; less to send to other processes
+    parts = [(c, [slim(w) for w in case[a:a + 8]]) for c, case in enumerate(cases) for a in range(0, len(case), 8)]
+    done = Parallel(n_jobs=jobs)(delayed(errors_of)(walks, settings, *rest) for _, walks in parts)
+    total = np.zeros((len(cases), len(settings), 2))
+    for (c, _), d in zip(parts, done):
+        total[c] += d
+    return sum(t[:, 0] / t[:, 1] for t in total if t[0, 1])
+
+
+# The filter settings with the lowest error on validation walks, without and with the magnetic field.
+def tune_filter(cases: List[List[Tuple]], jobs: int, maps, floors, gait: Gait, magnetic: MagneticMap) -> Dict[str, Dict]:
+    cost = lambda options: compare_settings(cases, options, jobs, maps, floors, gait, 0, magnetic)
+    options = SETTINGS + ([{**s, "magnetic": 0.1} for s in SETTINGS] if magnetic.grids else [])
+    error = cost(options)
+    plain = options[int(np.argmin(error[:len(SETTINGS)]))]
+    if not magnetic.grids:
+        return {"+walk": plain}
+    best = options[len(SETTINGS) + int(np.argmin(error[len(SETTINGS):]))]
+    last = [plain, best, {**best, "magnetic": 0.3}]      # plain: without the magnetic field after all
+    return {"+walk": plain, "+walk+magnetic": last[int(np.argmin(cost(last)))]}
+
+
+# Usual error of each kind of scan on validation walks.
+def usual_errors(*cases: Tuple["Scans", Tuple]) -> List[float]:
+    out = []
+    for kind, (scans, p) in enumerate(cases):
+        rows = scans.kind == kind
+        out.append(float(np.linalg.norm(p[0] - scans.xy, axis=1)[rows].mean()) if rows.any() else 20.0)
+    return out
 
 
 # `share` of k-NN for scans with Wi-Fi and for beacons alone.
@@ -463,8 +593,8 @@ def run(args) -> List[Dict]:
                 te = va
             if not te:
                 continue
-            maps, stride = copy.deepcopy(clean), step_length(traces, tr)
-            chosen.setdefault("step_length", {})[f"{site}/{split}"] = stride
+            maps, gait, magnetic = copy.deepcopy(clean), learn_gait(traces, tr), MagneticMap(traces, tr)
+            chosen.setdefault("gait", {})[f"{site}/{split}"] = gait
             # A plan that shuts out the people who walked there is wrong, so its walls are ignored.
             for f in floors:
                 truth = [traces[i].waypoints[:, 1:] for i in tr if traces[i].floor == f]
@@ -495,12 +625,10 @@ def run(args) -> List[Dict]:
                     predictions = [predict(s) for s in parts]
                 done[name] = predictions
                 p_val, p_few, p_test = predictions[:3]
-                off = lambda p, s, k: float(np.linalg.norm(p[0] - s.xy, axis=1)[s.kind == k].mean()) if (s.kind == k).any() else 20.0
-                typical = [off(p_val, val, 0), off(p_few, val_few, 1), off(p_few, val_few, 2)]
+                typical = usual_errors((val, p_val), (val_few, p_few), (val_few, p_few))
                 fit_seconds = time.time() - t0
-                def tuned(*cases):               # the filter setting with the lowest error on validation walks
-                    cost = lambda s: sum(r[:, 1].mean() for r in (score_walks(traces, va, v, p, typical, maps, floors, s, stride) for v, p in cases) if len(r))
-                    return min(SETTINGS, key=cost)
+                def tuned(*cases):
+                    return tune_filter([walk_by_walk(traces, va, v, p, typical) for v, p in cases], args.jobs, maps, floors, gait, magnetic)
                 setting = tuned((val, p_val), (val_few, p_few))
                 chosen[f"{site}/{split}/{name}"] = {**choice, "filter": setting, "typical_error": typical}
                 tests = [(split, test, p_test, setting)]
@@ -514,13 +642,13 @@ def run(args) -> List[Dict]:
                         tests += [("the same, beacons ignored", *keep(few, p_test_few), alone)]
                 for label, scans, p, tuned_setting in tests:
                     asked = sum(len(traces[i].waypoints) for i in te)
-                    for suffix, s in (("", None), ("+walk", tuned_setting)):
-                        r = score_walks(traces, te, scans, p, typical, maps, floors, s, stride)
+                    for suffix, s in {"": None, **tuned_setting}.items():
+                        r = score_walks(traces, te, scans, p, typical, maps, floors, s, gait, magnetic=magnetic)
                         if not len(r):
                             continue
                         r[:, 0] += offset
                         scores.setdefault((label, name + suffix), []).append(r)
-                        print(f"  {label:<26} {name + suffix:<12} median {np.median(r[:, 1]):5.2f} m  mean {r[:, 1].mean():5.2f}  90% {np.percentile(r[:, 1], 90):5.2f}  floor {r[:, 2].mean():.3f}  n={len(r)} of {asked} ({fit_seconds:.0f}s)", flush=True)
+                        print(f"  {label:<26} {name + suffix:<20} median {np.median(r[:, 1]):5.2f} m  mean {r[:, 1].mean():5.2f}  90% {np.percentile(r[:, 1], 90):5.2f}  floor {r[:, 2].mean():.3f}  n={len(r)} of {asked} ({fit_seconds:.0f}s)", flush=True)
                 np.savez_compressed(out / "predictions" / f"{site}_{split}_{name}.npz", walk=[traces[i].name for i in test.walk], time=test.time,
                                     xy=p_test[0], sigma=np.asarray(typical)[test.kind] if p_test[1] is None else p_test[1], floor=p_test[2], floors=floors)
     rows = []
