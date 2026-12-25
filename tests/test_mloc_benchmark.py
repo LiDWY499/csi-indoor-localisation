@@ -234,3 +234,21 @@ def test_worker_processes_do_not_load_pytorch():
     assert error.shape == (2,) and (error > 0).all()
     loaded = Parallel(n_jobs=2, max_nbytes=None)(delayed(eval)("('walking_filter' in __import__('sys').modules, 'torch' in __import__('sys').modules)") for _ in range(4))
     assert (True, False) in loaded and not any(torch for _, torch in loaded)
+
+
+def test_figures_are_drawn_from_the_table_of_malls(tmp_path):
+    import paper_figures
+    rng, path = np.random.default_rng(0), tmp_path / "malls.csv"
+    curve = ",".join(f"error_{q}" for q in range(5, 100, 5))
+    lines = [f"mall,beacons_heard_per_scan,New walk,Wi-Fi every 30 s,Later visit,{curve}"]
+    for k in range(9):
+        error = np.sort(rng.exponential(5, 19)).round(2)
+        later = "" if k % 2 else 7.5                                         # not every mall was visited again
+        lines.append(f"m{k},{k},{error[9]},{error[9] + 1:.2f},{later}," + ",".join(map(str, error)))
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    paper_figures.main(["--malls", str(path), "--out-dir", str(tmp_path / "f")])
+    assert sorted(f.name for f in (tmp_path / "f").iterdir()) == [f"{n}.{k}" for n in ("1_malls", "2_beacons", "3_errors") for k in ("pdf", "png")]
+    assert all(f.stat().st_size > 5000 for f in (tmp_path / "f").iterdir())
+    path.write_text("a,b\n1,2\n", encoding="utf-8")
+    with pytest.raises(SystemExit, match="not a table of malls"):
+        paper_figures.main(["--malls", str(path), "--out-dir", str(tmp_path / "f")])

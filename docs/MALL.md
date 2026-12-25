@@ -298,11 +298,13 @@ python src\mall_positioning.py --cache data\mloc.pkl --out-dir runs\mloc --sites
 python src\mloc_benchmark.py inventory --data MLoc.zip --out-dir runs\mloc36
 python src\mloc_benchmark.py run --data MLoc.zip --out-dir runs\mloc36
 python src\mloc_benchmark.py explain --data MLoc.zip --out-dir runs\mloc36
+python src\paper_figures.py --malls runs\mloc36\summary_selected_malls.csv --out-dir runs\mloc36\figures
 ```
 
 - `inventory` takes a few minutes and shows how many malls, visits and kinds of phone there are. The dataset leaves out phone models, so phones are told apart by the names of their motion sensors. Different models can share those names.
 - `run` trains and tests each mall by itself under every condition above, where a mall allows it, and adds the tests of `src/mall_studies.py`. Another phone is tested only where the recordings name their phone. Malls with other phones come first. `--keep-cache` keeps a compact copy of each mall (about 2 GB in all) for later questions. Finished malls are kept, so an interrupted run can be repeated with the same command.
 - `explain` looks at the malls with a later visit or another phone: had training covered the ground, are the signals still the known ones, and do the errors on a floor share one direction?
+- `paper_figures.py` draws every mall, the error against the number of beacons, and how often the error stays under a given distance.
 - `summary.md` covers all malls. `summary_selected.md` leaves out the three malls the method was developed on. Each mall counts once, and intervals resample malls.
 - The Random Forest and the report's Transformer are left out: they were clearly worse in earlier runs. Add them with `--models`.
 
