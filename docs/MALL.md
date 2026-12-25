@@ -7,6 +7,7 @@ The long-term goal is an indoor "GPS" that guides people around a shopping mall.
 - **CSI fingerprints do not suit this goal.** They mark a spot, not an area. Models recognised the same spot minutes later 88 % of the time and failed half a metre away, and fingerprints 3 cm apart were already mostly unrelated. Most phones do not give apps CSI anyway.
 - **Ordinary phone signals do.** In two real malls, Wi-Fi and Bluetooth strength with step tracking placed held-out walks to 5.1 m (median) and the right floor 99 % of the time.
 - **The directions were right 85 % of the time** on held-out walks, and 98 % when the position was within 3 m.
+- **It holds up in 36 malls.** In a typical mall the median error on new walks was 4.1 m, with the right floor 99.7 % of the time. More Bluetooth beacons meant lower errors.
 - **It now works on a phone that rarely scans for Wi-Fi.** Bluetooth beacons fill the gaps. For a second phone in the first mall, the median error fell from 13.4 m to 6.4 m, with no change for the survey phone. This needs a mall with beacons.
 - **The report's Transformer was weaker than k-NN.** A new Transformer that reads a scan as a set of signals was 2.3 m better than it. Averaging the new Transformer with k-NN gave the lowest mean error on new walks.
 
@@ -20,7 +21,7 @@ The long-term goal is an indoor "GPS" that guides people around a shopping mall.
 | [OpenCSI](https://figshare.com/articles/dataset/openCSI/19596379) | LTE CSI every centimetre along eight lines, recorded by a robot | Yes |
 | [Indoor Location Competition 2.0, full](https://www.microsoft.com/en-us/research/publication/indoor-location-competition-2-0-dataset/) | About 60 GB. The best of 1,170 teams [reached 1.50 m](https://www-users.cse.umn.edu/~fengqian/paper/localization_competition_mobicom23.pdf) under the competition's rules, which are not the ones used here | Next; needs a Kaggle account |
 | [MLoc](https://mloc.umn.edu/), sample | One floor of a third mall: 79 walks from 2020 in the same file format, from [the project's repository](https://github.com/kumius/MLoc) | Yes |
-| MLoc, full | [37 malls](https://feng-qian.github.io/paper/mloc_mobicom22.pdf), about 40 GB | Next: `src/mloc_benchmark.py`, no results yet |
+| MLoc, full | [37 malls](https://feng-qian.github.io/paper/mloc_mobicom22.pdf), of which 36 have recordings; about 40 GB unpacked. It contains the two Hangzhou malls above | Yes |
 
 ## Positioning in the malls
 
@@ -90,17 +91,20 @@ Both malls:
 | signal+walk | 5.67 / 6.80 | 6.65 / 7.84 | 7.84 / 9.18 |
 | hybrid+walk | 5.06 / 6.32 | 5.85 / 7.27 | 6.53 / 8.24 |
 
-A third mall (MLoc sample, 16 test walks on one floor), which was not used to choose anything. It was also run once with the first version, before the correction above:
+A third mall (MLoc sample, 16 test walks on one floor):
 
 | Method | All Wi-Fi scans | Four scans, beacons used | Four scans, beacons ignored |
 | --- | --- | --- | --- |
-| knn+walk | 3.50 / 4.21 | 3.59 / 4.36 | 13.21 / 19.37 |
-| rf+walk | 3.48 / 4.65 | 4.47 / 5.32 | 16.48 / 19.66 |
-| report+walk | 7.85 / 8.39 | 6.75 / 8.31 | 13.04 / 15.16 |
-| signal+walk | 4.24 / 4.89 | 4.40 / 5.01 | 17.52 / 21.47 |
-| hybrid+walk | 3.54 / 4.32 | 3.99 / 4.62 | 16.67 / 20.26 |
+| knn+walk | 3.49 / 4.14 | 3.28 / 4.02 | 9.52 / 10.22 |
+| report+walk | 7.92 / 8.61 | 6.99 / 8.23 | 9.66 / 10.45 |
+| signal+walk | 4.21 / 4.81 | 4.54 / 4.99 | 8.06 / 9.10 |
+| hybrid+walk | 4.01 / 4.52 | 4.39 / 4.80 | 8.49 / 9.43 |
 
-The gain is large in the third mall, where walks last about a minute and a half and beacons are everywhere: −15.6 m [−19.0, −9.8] in mean error for `hybrid+walk`. In the first two malls it is −0.97 m [−1.84, −0.20], partly because most walks last only 30 to 40 seconds and partly because the second mall has few beacons.
+Here beacons lower the mean error of `hybrid+walk` by 4.6 m [2.6, 6.7], and four scans with beacons are about as good as all Wi-Fi scans (0.3 m worse [−0.1, 0.6]).
+
+**Correction.** An earlier version of this page gave a gain of 15.6 m in the third mall. It was too large. The filter assumed that every step covers 0.65 m; in the third mall it is 0.43 m, so tracking without beacons overshot badly. Step length is now learnt from the training walks, and the case without beacons gets its own filter settings. The third-mall table above uses the corrected method. The tables for the first two malls still come from the earlier version, where the step length was nearly right (0.60 and 0.63 m); they are being re-run.
+
+In the first two malls the gain was 1.0 m [0.2, 1.8] with the earlier version, partly because most walks last only 30 to 40 seconds and partly because the second mall has few beacons.
 
 ### A later visit, first mall
 
@@ -118,6 +122,46 @@ Trained on November walks, tested on 62 walks from December on the floors that w
 | signal+walk | 5.30 | 5.67 [5.07, 6.34] | 9.8 | 47 % | 90.8 % |
 | hybrid | 5.18 | 6.96 [5.92, 8.17] | 14.5 | 48 % | 88.5 % |
 | hybrid+walk | 5.17 | 5.68 [4.91, 6.57] | 10.4 | 47 % | 90.8 % |
+
+## 36 malls (MLoc)
+
+The same test in every mall of the MLoc dataset with recordings: 36 malls, 19,511 walks, each mall trained and tested by itself (`src/mloc_benchmark.py`). Each mall counts once, and intervals resample malls. **First full run, 25 December 2026, commit `f9a17e7`, before the step-length correction above.** A re-run with the corrected method is planned. Only results that the correction can barely change are listed.
+
+### New walks
+
+| Method | Mean error, m [95 % interval] | Median error, typical mall | Within 5 m | Right floor |
+| --- | --- | --- | --- | --- |
+| knn | 6.72 [6.18, 7.23] | 5.45 | 48 % | 99.3 % |
+| knn+walk | 5.76 [5.26, 6.24] | 4.50 | 56 % | 99.6 % |
+| report | 7.64 [7.00, 8.27] | 6.89 | 35 % | 99.5 % |
+| report+walk | 7.07 [6.43, 7.70] | 6.16 | 41 % | 99.6 % |
+| signal | 6.08 [5.49, 6.65] | 4.97 | 52 % | 99.2 % |
+| signal+walk | 5.36 [4.83, 5.92] | 4.51 | 59 % | 99.7 % |
+| hybrid | 5.86 [5.31, 6.39] | 4.64 | 55 % | 99.2 % |
+| hybrid+walk | 5.16 [4.65, 5.69] | 4.12 | 62 % | 99.7 % |
+
+- The best and worst malls have median errors of 2.0 and 7.6 m with `hybrid+walk`.
+- The direction shown to a shop was right 88 % of the time [86, 90] over 35 malls. One mall's plans name no shops.
+- The hybrid beat k-NN in 33 of 36 malls, by 0.60 m [0.43, 0.76] with step tracking. The new Transformer beat the report's in 34 of 36, by 1.57 m [1.31, 1.85], and k-NN in 30 of 36, by 0.64 m [0.43, 0.85], all without step tracking.
+- Two of the 36 are the Hangzhou malls the method was developed on. Without them the typical median is 4.10 m, so they do not explain the result.
+
+### Beacons decide how good a mall is
+
+| Beacons heard per scan | Malls | Typical median, all Wi-Fi scans | Typical median, four scans |
+| --- | --- | --- | --- |
+| under 3 | 11 | 4.99 m | 7.43 m |
+| 3 to 8 | 7 | 3.87 m | 5.27 m |
+| over 8 | 18 | 3.63 m | 4.06 m |
+
+Malls with more beacons have lower errors (rank correlation −0.62 with all Wi-Fi scans, −0.80 with four). Walks per floor mattered less (−0.26). This compares malls and does not prove the cause.
+
+### A later visit
+
+Twelve malls were visited again at least a week later. The mean error rose by 3.7 m [0.2, 8.7]. Most of that comes from two malls, where the median went from 3.3 to 25.4 m and from 3.6 to 12.0 m. In the typical mall the median rose by only 0.6 m. Whether the signals had changed, the visitors covered new ground or the floor plan had moved is not yet known; `mloc_benchmark.py explain` is made to tell these apart.
+
+### Other phones: not answered
+
+The first run counted 20 malls for this test. In 16 of them the training walks do not name their phone, and a check of the raw magnetometer values suggests that it is the same model as the "new" phone. Only a few malls test a phone that is known to be different. The rule is now stricter, and the result waits for the re-run.
 
 ## Do the directions come out right?
 
@@ -239,16 +283,19 @@ python src\mall_positioning.py --cache data\mloc.pkl --out-dir runs\mloc --sites
 
 ### All 37 malls
 
-`src/mloc_benchmark.py` repeats the test in every MLoc mall. There are no results yet. The dataset is linked as "All 40GB dataset (8GB compressed)" on [the project page](https://kumius.github.io/MLoc/). The page states no licence, so do not share the files. The zip is read directly and does not need unpacking.
+`src/mloc_benchmark.py` repeats the test in every MLoc mall ([results](#36-malls-mloc)). The dataset is linked as "All 40GB dataset (8GB compressed)" on [the project page](https://kumius.github.io/MLoc/). The page states no licence, so do not share the files. The zip is read directly and does not need unpacking.
 
 ```bat
-python src\mloc_benchmark.py inventory --data MLoc.zip --out-dir runs\mloc37
-python src\mloc_benchmark.py run --data MLoc.zip --out-dir runs\mloc37
-python src\mloc_benchmark.py summary --out-dir runs\mloc37
+python src\mloc_benchmark.py inventory --data MLoc.zip --out-dir runs\mloc36
+python src\mloc_benchmark.py run --data MLoc.zip --out-dir runs\mloc36
+python src\mloc_benchmark.py explain --data MLoc.zip --out-dir runs\mloc36
+python src\mloc_benchmark.py summary --out-dir runs\mloc36 --exclude 5dd3d7732a57a34356595932 5dbc1d84c1eb61796cf7c010
 ```
 
 - `inventory` takes a few minutes and shows how many malls, visits and kinds of phone there are. The dataset leaves out phone models, so phones are told apart by the names of their motion sensors. Different models can share those names.
-- `run` trains and tests each mall by itself: new walks, limited Wi-Fi, a later visit (after a break of at least a week) and phones the model never saw, where a mall has enough of them. Malls with other phones come first. Finished malls are kept, so an interrupted run can be repeated with the same command.
+- `run` trains and tests each mall by itself: new walks, limited Wi-Fi, a later visit (after a break of at least a week) and phones the model never saw, where a mall has enough of them and the recordings name their phone. Malls with other phones come first. Finished malls are kept, so an interrupted run can be repeated with the same command.
+- `explain` looks at the malls with a later visit or another phone: had training covered the ground, are the signals still the known ones, and do the errors on a floor share one direction?
+- The last command leaves out the two malls the method was developed on.
 - `summary.md` counts each mall once and resamples malls, so its intervals describe the next mall rather than the next walk.
 - The Random Forest is left out: on new walks it was no better than the other methods in the first two malls, and it is slow on the CPU. Add it with `--models`.
 
@@ -268,16 +315,17 @@ python src\csi_extra_datasets.py spacing --data data.h5 --out-dir runs\opencsi -
 
 ## Limits
 
-- One training seed, one split and two malls in one city. Step detection looks up to one second ahead. The surveyors held the phone flat in front of them, which shoppers do not.
+- One training seed and one split. The detailed tests come from two malls in one city; the 36-mall test repeats the main ones. Step detection looks up to one second ahead. The surveyors held the phone flat in front of them, which shoppers do not.
 - New-walk tests share days, phone and usually route with the training walks. The later visit is the more realistic test.
-- Only one other phone model has been tested, on 14 walks in one mall. Its walks were slow, with long stops.
+- Few phones that are known to be different have been tested. The detailed test has one, on 14 slow walks in one mall.
 - Without beacons, a phone that limits Wi-Fi scanning still depends on step counting.
 - Every mall must be surveyed before this works, and the floor is assumed to stay the same during a walk.
 - iPhones [do not let ordinary apps scan for Wi-Fi](https://developer.apple.com/documentation/technotes/tn3111-ios-wifi-api-overview), so an iPhone version would need Bluetooth beacons or another source.
 
 ## Next steps
 
-1. Test many phones: the full MLoc and competition data.
-2. Make the floor more certain when only beacons are heard, for example with the pressure sensor many phones have.
-3. Add the magnetic field, which every phone can read all the time and which does not need beacons.
-4. Record a few walks in a local mall with an Android phone and test on them.
+1. Re-run the 36 malls with the corrected step length, and find out why later visits fail badly in two of them.
+2. Test more phones. MLoc has few that are known to differ.
+3. Make the floor more certain when only beacons are heard, for example with the pressure sensor many phones have.
+4. Add the magnetic field, which every phone can read all the time and which does not need beacons.
+5. Record a few walks in a local mall with an Android phone and test on them.

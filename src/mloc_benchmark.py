@@ -6,6 +6,9 @@ from __future__ import annotations
 #   inventory   list malls, floors, visits and phones. Reads only the start of each recording.
 #   run         train and test on each mall in turn. Finished malls are kept, so it can be stopped and repeated.
 #   summary     combine the malls. "run" also does this after every mall.
+#   explain     why are later visits and other phones worse? For each finished mall: were the test points on
+#               ground the training walks had covered, are the signals still the known ones, and do the errors
+#               share one direction, as they would if the floor plan had moved?
 #
 # --data is the downloaded .zip, read without unpacking it, or a folder that holds the unpacked files.
 #
@@ -17,14 +20,14 @@ import csv
 import io
 import json
 import os
-import pickle
 import re
 import time
 import traceback
 import zipfile
 from collections import Counter, defaultdict
 from dataclasses import dataclass
-from multiprocessing import Pool
+from datetime import date
+from multiprocessing import get_context
 from pathlib import Path
 from typing import Dict, Iterable, List, Tuple
 
@@ -34,6 +37,7 @@ import mall_data
 from csi_common import ensure_dir, save_json
 from mall_data import FloorPlan, Trace, mark_copies, parse_floor_plan, parse_trace, phone_of
 
+METHOD_VERSION = 2               # raise when results from before a change must not be mixed with new ones
 MIN_WALKS, MIN_FLOOR_WALKS = 20, 5
 EARLIEST = 1420070400            # 1 January 2015; an earlier clock is wrong and would look like another visit
 SPLITS = ["new-walk", "later-visit", "new-phone"]
@@ -89,15 +93,16 @@ class Visit:                     # as much of a recording as the splits need
 def read_header(task) -> Visit:
     source, (member, site, floor, name) = task
     header, first = [], None
-    with open_text(source, member) as f:
-        for line in f:
-            if line[0] == "#":
-                header.append(line)
-            elif "TYPE_WAYPOINT" in line:
-                first = int(line.split("\t")[0])
-                break
-            elif len(header) > 200:
-                break
+    try:
+        with open_text(source, member) as f:
+            for line in f:
+                if line[0] == "#":
+                    header.append(line)
+                elif "TYPE_WAYPOINT" in line:
+                    first = int(line.split("\t")[0])
+                    break
+    except Exception:                            # listed as unreadable below
+        first = None
     if first is None or first / 1000 < EARLIEST:
         return Visit(site, floor, name, "unreadable", "", 0.0)
     return Visit(site, floor, name, phone_of(header), mall_data.local_day(first / 1000), first / 1000)
@@ -114,8 +119,12 @@ def take_inventory(source: str, out: Path, jobs: int) -> Dict[str, List[Visit]]:
         with open(saved, newline="", encoding="utf-8") as f:
             visits = [Visit(**{**r, "start": float(r["start"])}) for r in csv.DictReader(f)]
     else:
-        walks = list_walks(list_members(source))
-        with Pool(jobs) as pool:
+        members = list_members(source)
+        walks = list_walks(members)
+        other = [m for m in members if m.lower().endswith(".txt") and not WALK.search(m)]
+        if other:
+            print(f"NOTE: {len(other)} text files are not where recordings are expected, for example {other[0]}")
+        with get_context("spawn").Pool(jobs) as pool:      # a forked copy of a process that runs PyTorch threads can hang
             visits = pool.map(read_header, [(source, w) for w in walks], chunksize=32)
         mark_copies([v for v in visits if v.phone != "unreadable"])
         with open(saved, "w", newline="", encoding="utf-8") as f:
@@ -194,7 +203,7 @@ def read_plan(source: str, folder: str, members: set, walks: List[Trace]) -> Tup
 
 def prepare(source: str, site: str, members: List[str], cache: Path, jobs: int) -> Tuple[List[Trace], List[str]]:
     tasks = [w for w in list_walks(members) if w[1] == site]
-    with Pool(jobs) as pool:
+    with get_context("spawn").Pool(jobs) as pool:
         results = pool.map(read_walk, [(source, w) for w in tasks], chunksize=4)
     notes = [r for r in results if isinstance(r, str)]
     traces = [r for r in results if not isinstance(r, str)]
@@ -208,9 +217,7 @@ def prepare(source: str, site: str, members: List[str], cache: Path, jobs: int) 
     for floor in sorted({t.floor for t in kept}):
         plans[site, floor], note = read_plan(source, folders[site, floor], everything, [t for t in kept if t.floor == floor])
         notes += [note] if note else []
-    ensure_dir(cache.parent)
-    with open(cache, "wb") as f:
-        pickle.dump((kept, plans), f)
+    mall_data.save_cache(cache, kept, plans)
     return kept, notes
 
 
@@ -229,14 +236,15 @@ def run(args) -> None:
     import mall_positioning
     out, source = Path(args.out_dir), args.data
     ensure_dir(out / "cache")
-    settings = {k: getattr(args, k) for k in ("models", "seed", "epochs")}
+    settings = {**{k: getattr(args, k) for k in ("models", "seed", "epochs")}, "method_version": METHOD_VERSION}
     if (out / "settings.json").exists() and json.loads((out / "settings.json").read_text(encoding="utf-8")) != settings:
-        raise SystemExit(f"{out} holds results made with other settings. Choose a new --out-dir.")
+        raise SystemExit(f"{out} holds results made with other settings or an earlier version of the method. Choose a new --out-dir.")
     save_json(out / "settings.json", settings)
     malls = take_inventory(source, out, args.jobs)
     tests = {s: possible_tests(v) for s, v in malls.items()}
     # Malls with other phones first, then those visited twice, so that an early stop still answers most.
     order = sorted((s for s in malls if tests[s]["new-walk"]), key=lambda s: (-(tests[s]["new-phone"] > 0), -(tests[s]["later-visit"] > 0), s))
+    save_json(out / "skipped.json", sorted(s for s in malls if s not in order))
     order = [s for s in order if not args.sites or s in args.sites]
     members, spent, work = None, 0.0, 0
     for n, site in enumerate(order, 1):
@@ -262,6 +270,8 @@ def run(args) -> None:
                                                                 method="hybrid+walk", sites=[site], shops=5))
                 except Exception as e:           # for example, a plan without shop names
                     notes.append(f"{site}: directions not tested ({type(e).__name__}: {e})")
+            ignored = json.loads((folder / "choices.json").read_text(encoding="utf-8")).get("walls_ignored", {}).get(site, [])
+            notes += [f"{site}/{f}: the floor plan does not fit the walks, so walls were ignored" for f in ignored]
             save_json(folder / "done.json", {**describe(traces), "notes": notes, "seconds": time.time() - t0})
             (folder / "error.txt").unlink(missing_ok=True)
         except (Exception, SystemExit):
@@ -289,11 +299,20 @@ def across(values: List[float], reps: int = 5000) -> str:
     return f"{v.mean():.2f} [{low:.2f}, {high:.2f}]"
 
 
+# Mean errors of two score tables on the waypoints that both could score.
+def on_shared_waypoints(a: np.ndarray, b: np.ndarray) -> Tuple[float, float]:
+    keys = [[(int(r[0]), round(float(r[5]), 3)) for r in t] for t in (a, b)]
+    shared = set(keys[0]) & set(keys[1])
+    return tuple(float(np.mean([r[1] for r, k in zip(t, ks) if k in shared])) for t, ks in zip((a, b), keys))
+
+
 def summary(args, quiet: bool = False) -> None:
     out = Path(args.out_dir)
     malls, info = {}, {}
     for done in sorted((out / "malls").glob("*/done.json")):
         site = done.parent.name
+        if site in (args.exclude or []):
+            continue
         info[site] = json.loads(done.read_text(encoding="utf-8"))
         malls[site] = {}
         for f in (done.parent / "predictions").glob("scores_*.npy"):
@@ -306,7 +325,8 @@ def summary(args, quiet: bool = False) -> None:
     methods = [m + s for m in ("knn", "rf", "report", "signal", "hybrid") for s in ("", "+walk")]
     error = {k: {s: float(m[k][:, 1].mean()) for s, m in malls.items() if k in m} for k in [(a, b) for a in labels for b in methods]}
 
-    lines = [f"{len(malls)} malls finished. Errors in metres. Each mall counts once, and intervals resample malls.", "",
+    left_out = f" Left out: {', '.join(args.exclude)}." if args.exclude else ""
+    lines = [f"{len(malls)} malls finished. Errors in metres. Each mall counts once, and intervals resample malls.{left_out}", "",
              "| Test | Method | Malls | Walks | Mean error [95% CI] | Median error, typical mall | Best to worst mall | Within 5 m | Right floor |",
              "| --- | --- | --- | --- | --- | --- | --- | --- | --- |"]
     rows = []
@@ -326,12 +346,16 @@ def summary(args, quiet: bool = False) -> None:
              ("New Transformer - report's", ("new-walk", "signal"), ("new-walk", "report")), ("New Transformer - k-NN", ("new-walk", "signal"), ("new-walk", "knn")),
              ("Limited Wi-Fi: beacons used - ignored", ("new-walk, limited Wi-Fi", "hybrid+walk"), ("the same, beacons ignored", "hybrid+walk")),
              ("Limited Wi-Fi - all Wi-Fi", ("new-walk, limited Wi-Fi", "hybrid+walk"), ("new-walk", "hybrid+walk")),
+             ("Hybrid - new Transformer", ("new-walk", "hybrid+walk"), ("new-walk", "signal+walk")),
              ("Later visit - same days", ("later-visit", "hybrid+walk"), ("new-walk", "hybrid+walk")), ("New phone - usual phones", ("new-phone", "hybrid+walk"), ("new-walk", "hybrid+walk"))]
     lines += ["", "| Difference in mean error, same malls | Malls | Metres [95% CI] | Lower in |", "| --- | --- | --- | --- |"]
     for name, a, b in pairs:
         both = [s for s in error[a] if s in error[b]]
         if both:
-            d = [error[a][s] - error[b][s] for s in both]
+            if {a[0], b[0]} <= set(labels[:3]) or a[0] == b[0]:      # the same walks, so compare the same waypoints
+                d = [x - y for x, y in (on_shared_waypoints(malls[s][a], malls[s][b]) for s in both)]
+            else:
+                d = [error[a][s] - error[b][s] for s in both]
             lines.append(f"| {name} | {len(d)} | {across(d)} | {sum(x < 0 for x in d)} of {len(d)} malls |")
 
     # Phones the models had never seen, one line per kind.
@@ -361,12 +385,15 @@ def summary(args, quiet: bool = False) -> None:
     lines += ["", "Median error in metres for hybrid+walk in each mall."]
     if turns:
         lines.append(f"Right direction to a shop, new walks: {across([100 * t for t in turns])} percent over {len(turns)} malls.")
+    skipped = json.loads((out / "skipped.json").read_text(encoding="utf-8")) if (out / "skipped.json").exists() else []
+    lines += [f"Malls with too few walks to test: {', '.join(skipped)}"] if skipped else []
     failed = sorted(p.parent.name for p in (out / "malls").glob("*/error.txt"))
     lines += [f"Failed malls: {', '.join(failed)}"] if failed else []
     lines += ["A new phone usually comes with a different day too, so compare it with the later visit before blaming the phone.",
               "Phones are told apart by their sensor names only."]
-    (out / "summary.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
-    with open(out / "summary.csv", "w", newline="", encoding="utf-8") as f:
+    stem = "summary_selected" if args.exclude else "summary"
+    (out / f"{stem}.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    with open(out / f"{stem}.csv", "w", newline="", encoding="utf-8") as f:
         w = csv.DictWriter(f, fieldnames=list(rows[0]))
         w.writeheader()
         w.writerows(rows)
@@ -374,15 +401,97 @@ def summary(args, quiet: bool = False) -> None:
         print("\n" + "\n".join(lines))
 
 
+# ---------------------------------------------------------------- why are some tests worse?
+
+def explain_mall(traces: List[Trace], scores: Dict[str, np.ndarray]) -> List[Dict]:
+    from mall_positioning import build_vocab, set_apart
+    path = [t.position(np.arange(0, t.waypoints[-1, 0] + 1, 1.0)) for t in traces]
+    rows = []
+    for split, r in scores.items():
+        tested = set(r[:, 0].astype(int))
+        pool = range(len(traces)) if split == "new-walk" else set_apart(traces, split)[0]
+        train = [i for i in pool if i not in tested and not traces[i].copy_of]
+        known = set(build_vocab(traces, train, 3))
+        ground = {f: np.concatenate([path[i] for i in train if traces[i].floor == f]) for f in {traces[i].floor for i in train}}
+        truth = np.array([traces[int(x[0])].position(x[5]) for x in r])
+        floor = np.array([traces[int(x[0])].floor for x in r])
+        away = np.array([np.linalg.norm(ground[f] - p, axis=1).min() for f, p in zip(floor, truth)])
+        miss = r[:, 3:5] - truth
+        # The share of each walk's strongest signals that training also heard.
+        share = lambda i, keep: np.mean([n in known for s in traces[i].wifi for n in keep(s)] or [np.nan])
+        strong = [share(i, lambda s: [s[1][k] for k in np.argsort(-s[2])[:20]]) for i in tested if traces[i].wifi]
+        beacon = [np.mean([b in known for b in traces[i].beacon_names]) for i in tested if traces[i].beacon_names]
+        shift, left = 0.0, r[:, 1].copy()
+        for f in np.unique(floor):
+            m = floor == f
+            if len(np.unique(r[m, 0])) >= 5:                    # a few walks would share a direction by chance
+                move = np.median(miss[m], axis=0)
+                shift, left[m] = max(shift, float(np.linalg.norm(move))), np.linalg.norm(miss[m] - move, axis=1)
+        last = {f: max(date.fromisoformat(traces[i].day) for i in train if traces[i].floor == f) for f in ground}
+        gap = [(date.fromisoformat(traces[i].day) - last[traces[i].floor]).days for i in tested]
+        near = away <= 3
+        rows.append({"split": split, "walks": len(tested), "days_after_last_training_walk": float(np.median(gap)), "median_error": float(np.median(r[:, 1])),
+                     "mean_error": float(r[:, 1].mean()), "metres_to_nearest_training_walk": float(np.median(away)), "beyond_5m": float((away > 5).mean()),
+                     "mean_error_on_covered_ground": float(r[near, 1].mean()) if near.any() else None, "median_error_on_covered_ground": float(np.median(r[near, 1])) if near.any() else None,
+                     "strong_wifi_known": float(np.nanmean(strong)) if strong else None, "beacons_known": float(np.mean(beacon)) if beacon else None,
+                     "largest_floor_shift": shift, "median_error_after_shift": float(np.median(left)), "right_floor": float(r[:, 2].mean())})
+    return rows
+
+
+def explain(args) -> None:
+    out, members = Path(args.out_dir), list_members(args.data)
+    rows = []
+    for done in sorted((out / "malls").glob("*/done.json")):
+        site, folder = done.parent.name, done.parent
+        files = {split: folder / "predictions" / f"scores_{split}_{args.method}.npy" for split in SPLITS}
+        if site in (args.exclude or []) or not (files["later-visit"].exists() or files["new-phone"].exists()):
+            continue
+        traces, _ = prepare(args.data, site, members, out / "cache" / f"{site}.pkl", args.jobs)
+        (out / "cache" / f"{site}.pkl").unlink(missing_ok=True)
+        with open(folder / "walks.csv", newline="", encoding="utf-8") as f:
+            if [r["name"] for r in csv.DictReader(f)] != [t.name for t in traces]:
+                raise SystemExit(f"{site}: the walks differ from the ones behind the results")
+        rows += [{"mall": site, **r} for r in explain_mall(traces, {s: np.load(p) for s, p in files.items() if p.exists()})]
+        print(f"{site} done", flush=True)
+    if not rows:
+        print("No finished mall has a later visit or another phone")
+        return
+    with open(out / "explain.csv", "w", newline="", encoding="utf-8") as f:
+        w = csv.DictWriter(f, fieldnames=list(rows[0]))
+        w.writeheader()
+        w.writerows(rows)
+    show = lambda v, form: "-" if v is None else format(v, form)
+    lines = ["| Mall | Test | Walks | Days after training | Median error | On covered ground | After removing a floor shift | Largest shift | To nearest training walk | Beyond 5 m | Strong Wi-Fi known | Beacons known | Right floor |",
+             "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |"]
+    for r in rows:
+        lines.append(f"| {r['mall']} | {r['split']} | {r['walks']} | {r['days_after_last_training_walk']:.0f} | {r['median_error']:.2f} | "
+                     f"{show(r['median_error_on_covered_ground'], '.2f')} | {r['median_error_after_shift']:.2f} | {r['largest_floor_shift']:.1f} | {r['metres_to_nearest_training_walk']:.1f} | {r['beyond_5m']:.0%} | "
+                     f"{show(r['strong_wifi_known'], '.0%')} | {show(r['beacons_known'], '.0%')} | {r['right_floor']:.0%} |")
+    base = {r["mall"]: r for r in rows if r["split"] == "new-walk"}
+    lines += ["", "| Extra mean error against new walks, same malls | Malls | All points [95% CI] | Covered ground only [95% CI] |", "| --- | --- | --- | --- |"]
+    for label, chosen in (("Later visit", [r for r in rows if r["split"] == "later-visit"]), ("Other phone", [r for r in rows if r["split"] == "new-phone"])):
+        if chosen:
+            extra = lambda key: across([r[key] - base[r["mall"]][key] for r in chosen if r[key] is not None and base[r["mall"]][key] is not None])
+            lines.append(f"| {label} | {len(chosen)} | {extra('mean_error')} | {extra('mean_error_on_covered_ground')} |")
+    lines += ["", f"Method: {args.method}. Covered ground is within 3 m of a training walk. A floor shift is the median error vector of a floor with at least five test walks; "
+              "removing it helps only if all errors on a floor point the same way. Strong Wi-Fi is the 20 strongest signals of each scan; known means heard in at least three training walks."]
+    (out / "explain.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    print("\n" + "\n".join(lines))
+
+
 def main(argv: Iterable[str] = None) -> None:
     p = argparse.ArgumentParser(description="Test the mall positioning models across the MLoc malls")
     sub = p.add_subparsers(dest="command", required=True)
-    for name, func in (("inventory", inventory), ("run", run), ("summary", summary)):
+    for name, func in (("inventory", inventory), ("run", run), ("summary", summary), ("explain", explain)):
         c = sub.add_parser(name)
         c.add_argument("--out-dir", required=True)
         if name != "summary":
             c.add_argument("--data", required=True, help="The downloaded .zip, or a folder with the unpacked files")
             c.add_argument("--jobs", type=int, default=4, help="Processes that read recordings")
+        if name != "inventory":
+            c.add_argument("--exclude", nargs="+", help="Leave these malls out of the combined tables")
+        if name == "explain":
+            c.add_argument("--method", default="hybrid+walk")
         if name == "run":
             c.add_argument("--models", nargs="+", default=["knn", "report", "signal", "hybrid"])
             c.add_argument("--sites", nargs="+", help="Only these malls")

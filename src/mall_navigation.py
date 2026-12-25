@@ -164,7 +164,9 @@ def directions(legs, shop: str) -> List[str]:
 # From each test waypoint, head for shops on the same floor. Compare the first metres of the route from the
 # true position with the route a user would be shown from the estimated position.
 def evaluate(args) -> None:
+    from mall_positioning import WALK_IDS
     from matched_benchmark import PointBootstrap
+    wrong_floor = 0
     traces, plans = load_mall(None, Path(args.cache))
     rng = np.random.default_rng(0)
     rows = []
@@ -173,30 +175,36 @@ def evaluate(args) -> None:
     for site in args.sites:
         mall, local = Mall(plans, site), [t for t in traces if t.site == site]
         scores = np.load(Path(args.results) / "predictions" / f"scores_{args.split}_{args.method}.npy")
-        scores = scores[scores[:, 0] // 10_000 == order.index(site)]
+        scores = scores[scores[:, 0] // WALK_IDS == order.index(site)]
         named = {f: [(n, rings) for n, places in mall.shops.items() for g, rings in places if g == f] for f in mall.floors}
         for f, graph in mall.floors.items():
-            here = [r for r in scores if local[int(r[0]) % 10_000].floor == f]
+            here = [r for r in scores if local[int(r[0]) % WALK_IDS].floor == f]
             if not here or not named[f]:
                 continue
             for k in rng.permutation(len(named[f]))[:args.shops]:
                 cost, onward = graph.distances(graph.beside(named[f][k][1]))
                 for r in here:
-                    t = local[int(r[0]) % 10_000]
+                    t = local[int(r[0]) % WALK_IDS]
                     true, shown = graph.nearest(t.position(r[5])), graph.nearest(r[3:5])
                     a, b = graph.path(true, onward), graph.path(shown, onward)
-                    if len(a) < 2 / graph.cell * 10 or not r[2]:      # skip arrivals (under about 20 m) and wrong floors
+                    if len(a) < 2 / graph.cell * 10:      # skip arrivals (under about 20 m)
+                        continue
+                    if not r[2]:
+                        wrong_floor += 1
                         continue
                     ahead = lambda p: p[min(len(p) - 1, int(8 / graph.cell))] - p[0]
                     u, v = ahead(a), ahead(b)
                     angle = np.degrees(np.arccos(np.clip(u @ v / max(np.linalg.norm(u) * np.linalg.norm(v), 1e-9), -1, 1)))
                     rows.append((r[0], angle < 45, angle > 135, r[1]))
+    if not rows:
+        raise ValueError("no named shops to walk to")
     rows = np.array(rows, dtype=float)
     boot = PointBootstrap(np.unique(rows[:, 0], return_inverse=True)[1], 2000)
     right, back = boot.interval(rows[:, 1]), boot.interval(rows[:, 2])
     near = {f"position error {a}-{b} m": round(float(rows[(rows[:, 3] >= a) & (rows[:, 3] < b), 1].mean()), 3) for a, b in ((0, 3), (3, 6), (6, 10), (10, 1000)) if ((rows[:, 3] >= a) & (rows[:, 3] < b)).any()}
     result = {"split": args.split, "method": args.method, "walks": int(len(np.unique(rows[:, 0]))), "directions_checked": len(rows),
-              "right_direction": right, "opposite_direction": back, "right_direction_by_error": near}
+              "right_direction": right, "opposite_direction": back, "right_direction_by_error": near,
+              "right_direction_counting_wrong_floors_as_wrong": float(rows[:, 1].sum() / (len(rows) + wrong_floor))}
     print(json.dumps(result, indent=2))
     ensure_dir(Path(args.results))
     (Path(args.results) / f"navigation_{args.split}_{args.method}.json").write_text(json.dumps(result, indent=2), encoding="utf-8")
@@ -210,7 +218,8 @@ def write_demo(args) -> None:
     results = Path(args.results)
     with np.load(results / "predictions" / f"{args.site}_new-walk_{args.method}.npz") as z:
         found = {k: z[k] for k in z.files}
-    setting = json.loads((results / "choices.json").read_text(encoding="utf-8"))[f"{args.site}/new-walk/{args.method}"]["filter"]
+    choices = json.loads((results / "choices.json").read_text(encoding="utf-8"))
+    setting, stride = choices[f"{args.site}/new-walk/{args.method}"]["filter"], choices["step_length"][f"{args.site}/new-walk"]
     floors = [str(f) for f in found["floors"]]
     maps = {f: WalkableMap(plans[args.site, f]) for f in floors}
     shape = lambda ring: np.round(ring, 1).tolist()
@@ -223,7 +232,7 @@ def write_demo(args) -> None:
             t, mine = local[name], np.flatnonzero(found["walk"] == name)
             ask = np.arange(0, t.waypoints[-1, 0], 0.5)
             beacons_only = ~np.isin(found["time"][mine], [s[0] for s in t.wifi])
-            xy, fl = follow_walk(t, found["time"][mine], found["xy"][mine], found["sigma"][mine], maps, floors, found["floor"][mine], ask, setting, beacons_only)
+            xy, fl = follow_walk(t, found["time"][mine], found["xy"][mine], found["sigma"][mine], maps, floors, found["floor"][mine], ask, setting, beacons_only, stride)
             ok = np.isfinite(xy[:, 0])
             records.append({"type": "walk", "floor": f, "t": ask[ok].tolist(), "est": np.round(xy[ok], 1).tolist(), "estFloor": fl[ok].tolist(),
                             "true": np.round(t.position(ask[ok]), 1).tolist()})

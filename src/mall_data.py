@@ -24,6 +24,7 @@ from scipy.signal import find_peaks
 CHINA = timezone(timedelta(hours=8))
 MAX_SIGNAL_AGE = 10.0      # seconds; Android repeats old Wi-Fi results, and older ones describe earlier places
 BEACON_WINDOW = 4.0        # seconds of Bluetooth beacon readings averaged into one scan
+CACHE_FORMAT = 3           # raise when Trace or the way scans and steps are made changes
 WIFI_GAP = 3.0             # after this long without Wi-Fi, beacons alone make a scan, every two seconds
 
 
@@ -217,10 +218,23 @@ def mark_copies(traces: List[Trace]) -> None:
         t.copy_of = "" if original == t.name else original
 
 
+def save_cache(path: Path, traces: List[Trace], plans: Dict) -> None:
+    Path(path).parent.mkdir(parents=True, exist_ok=True)
+    with open(path, "wb") as f:
+        pickle.dump({"format": CACHE_FORMAT, "traces": traces, "plans": plans}, f)
+
+
+def load_cache(path: Path) -> Tuple[List[Trace], Dict]:
+    with open(path, "rb") as f:
+        saved = pickle.load(f)
+    if not isinstance(saved, dict) or saved.get("format") != CACHE_FORMAT:
+        raise SystemExit(f"{path} was made by another version of mall_data.py. Delete it and make it again.")
+    return saved["traces"], saved["plans"]
+
+
 def load_mall(root: Path, cache: Path = None, jobs: int = None) -> Tuple[List[Trace], Dict[Tuple[str, str], FloorPlan]]:
     if cache is not None and Path(cache).exists():
-        with open(cache, "rb") as f:
-            return pickle.load(f)
+        return load_cache(cache)
     root = Path(root)
     base = root / "data" if (root / "data").exists() else root
     files = sorted(base.glob("*/*/path_data_files/*.txt"))
@@ -231,9 +245,7 @@ def load_mall(root: Path, cache: Path = None, jobs: int = None) -> Tuple[List[Tr
     mark_copies(traces)
     plans = {(p.parent.name, p.name): read_floor_plan(p) for p in sorted({f.parent.parent for f in files})}
     if cache is not None:
-        Path(cache).parent.mkdir(parents=True, exist_ok=True)
-        with open(cache, "wb") as f:
-            pickle.dump((traces, plans), f)
+        save_cache(cache, traces, plans)
     return traces, plans
 
 

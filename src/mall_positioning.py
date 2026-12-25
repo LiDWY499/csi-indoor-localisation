@@ -12,7 +12,8 @@ from __future__ import annotations
 #
 # - Whole walks are held out. "new-walk" holds out a random fifth of the walks. "later-visit" trains on the
 #   first visits and tests on walks at least a week later, on floors surveyed before. "new-phone" trains on
-#   the phone with the most walks and tests on all other phones. A mall without such walks skips the split.
+#   the phone with the most walks and tests on all other phones; recordings that do not name their phone are
+#   left out of it. A mall without such walks skips the split.
 # - Errors are measured only at waypoints, where the surveyor marked the true position, and each estimate
 #   uses signals received up to that moment (step detection looks at most one second ahead).
 # - Every choice (k, epoch, filter settings) is made on validation walks, never on the test walks.
@@ -48,6 +49,7 @@ LIMIT = 4                  # Wi-Fi scans left to a phone that limits scanning
 
 # ---------------------------------------------------------------- splits and scans
 
+WALK_IDS = 1_000_000                          # walk numbers of the k-th mall start at k times this
 GAP_DAYS, MIN_TEST, MIN_FLOOR = 7, 10, 5      # days between visits, walks for a test, training walks on each floor tested
 
 
@@ -66,17 +68,22 @@ def second_visit(traces: List[Trace]) -> str:
     return max(breaks)[1] if breaks else ""
 
 
+# Training and test walks of the two tests that change something. Recordings that do not say which phone made
+# them take no part in the phone test: they may come from the phone that is supposed to be new.
+def set_apart(traces: List[Trace], split: str) -> Tuple[List[int], List[int]]:
+    everyone = range(len(traces))
+    if split == "later-visit":
+        start = second_visit(traces)
+        return [i for i in everyone if not start or traces[i].day < start], [i for i in everyone if start and traces[i].day >= start]
+    named = Counter(t.phone for t in traces if t.phone != "unknown")
+    usual = named.most_common(1)[0][0] if named else ""
+    return [i for i in everyone if traces[i].phone == usual], [i for i in everyone if traces[i].phone not in {usual, "unknown"}]
+
+
 def split_walks(traces: List[Trace], split: str, seed: int) -> Tuple[List[int], List[int], List[int]]:
     rng = np.random.default_rng(seed)
     if split in {"later-visit", "new-phone"}:
-        if split == "later-visit":
-            start = second_visit(traces)
-            held = [bool(start) and t.day >= start for t in traces]
-        else:
-            usual = Counter(t.phone for t in traces).most_common(1)[0][0]
-            held = [t.phone not in {usual, "unknown"} for t in traces]
-        everyone = range(len(traces))
-        rest, test = on_known_floors(traces, [i for i in everyone if not held[i]], [i for i in everyone if held[i]])
+        rest, test = on_known_floors(traces, *set_apart(traces, split))
         if not test:
             return [], [], []
     else:
@@ -113,7 +120,7 @@ class Scans:
                 self.xy.append(t.position(when))
                 self.floor.append(floors.index(t.floor))
         self.walk, self.time = np.array(self.walk), np.array(self.time)
-        self.xy, self.floor = np.array(self.xy, dtype=np.float32), np.array(self.floor)
+        self.xy, self.floor = np.array(self.xy, dtype=np.float32), np.array(self.floor, dtype=np.int64)
         self.signals, self.n_signals = signals, len(vocab)
         self.no_wifi = np.array([self.is_beacon[s[:, 0].astype(int)].all() for s in signals], dtype=bool)
         # 0 = has Wi-Fi, 1 = beacons with a strong one, 2 = weak beacons only. Each kind has its own usual error.
@@ -344,27 +351,44 @@ class WalkableMap:
         return ok
 
 
-STEP = 0.65      # metres; close to the usual step in the training walks, and each particle can correct it
+# Metres covered per detected step in the given walks, and how much walks differ (as a share of it). Phones and
+# walkers differ too much for one fixed value: 0.6 m in the first two malls, 0.43 m in the third.
+def step_length(traces: List[Trace], ids: List[int]) -> Tuple[float, float]:
+    found = []
+    for i in ids:
+        w, s = traces[i].waypoints, traces[i].steps[:, 0]
+        n = ((s > w[0, 0]) & (s <= w[-1, 0])).sum()
+        if n >= 10:
+            found.append(np.linalg.norm(np.diff(w[:, 1:], axis=0), axis=1).sum() / n)
+    if len(found) < 5:
+        return 0.6, 0.2
+    middle = float(np.median(found))
+    return middle, float(np.clip(1.4826 * np.median(np.abs(np.array(found) - middle)) / middle, 0.1, 0.3))
 
 
 # Follow one walk. Particles move with each step and are re-weighted by each signal estimate. Returns the
-# position at each requested time, using only what came before it.
+# position at each requested time, using only what came before it. `stride` is the step length and its spread.
 def follow_walk(trace: Trace, when: np.ndarray, xy: np.ndarray, sigma: np.ndarray, maps: Dict[str, WalkableMap], floors: List[str],
-                floor_prob: np.ndarray, ask: np.ndarray, setting: Dict, no_wifi: np.ndarray = None, n: int = 500, seed: int = 0) -> Tuple[np.ndarray, np.ndarray]:
+                floor_prob: np.ndarray, ask: np.ndarray, setting: Dict, no_wifi: np.ndarray = None, stride: Tuple[float, float] = (0.6, 0.2),
+                n: int = 500, seed: int = 0) -> Tuple[np.ndarray, np.ndarray]:
     rng = np.random.default_rng(seed)
     out, out_floor = np.full((len(ask), 2), np.nan), np.full(len(ask), -1)
     moved_since, still = 1, 0.2                   # readings repeated while standing still say little that is new
     events = sorted([(t, 1, i) for i, t in enumerate(when)] + [(s[0], 0, i) for i, s in enumerate(trace.steps)] + [(t, 2, i) for i, t in enumerate(ask)])
     no_wifi = np.zeros(len(when), dtype=bool) if no_wifi is None else no_wifi
     p, floor_score, waiting = None, np.zeros(len(floors)), True      # waiting for the first Wi-Fi scan
+    blind, before = not len(trace.steps), 0.0                        # a recording without motion data: anyone may be walking
     for t, kind, i in events:
         if kind == 1:
             floor_score += np.log(floor_prob[i] + 0.02)
             if p is None or (waiting and not no_wifi[i]):      # beacons can start a walk, but Wi-Fi starts it better
                 waiting = bool(no_wifi[i])
                 p = xy[i] + rng.normal(0, sigma[i] / 1.5, (n, 2))
-                turn, length, w = rng.normal(0, 0.2, n), STEP * rng.normal(1, 0.12, n), np.full(n, 1 / n)
+                turn, length, w = rng.normal(0, 0.2, n), stride[0] * np.maximum(rng.normal(1, stride[1], n), 0.2), np.full(n, 1 / n)
+                before = t
                 continue
+            if blind:
+                p, moved_since, before = p + rng.normal(0, min(t - before, 10.0), (n, 2)), 1, t
             distance = np.linalg.norm(p - xy[i], axis=1)
             w = w * np.exp(-setting["trust"] * (1 if moved_since else still) * 2 * distance / sigma[i]) + 1e-300
             moved_since = 0
@@ -392,7 +416,7 @@ SETTINGS = [{"trust": a, "drift": b, "walls": c} for a in (0.15, 0.4, 1.0) for b
 
 # ---------------------------------------------------------------- scoring at waypoints
 
-def score_walks(traces, ids, scans: Scans, prediction, typical: List[float], maps, floors, setting=None, seed: int = 0):
+def score_walks(traces, ids, scans: Scans, prediction, typical: List[float], maps, floors, setting=None, stride=(0.6, 0.2), seed: int = 0):
     xy, sigma, prob = prediction
     sigma = np.asarray(typical)[scans.kind] if sigma is None else sigma
     rows = []
@@ -407,10 +431,10 @@ def score_walks(traces, ids, scans: Scans, prediction, typical: List[float], map
             est, fl = np.full((len(ask), 2), np.nan), np.full(len(ask), -1)
             est[ok], fl[ok] = xy[mine[last[ok]]], prob[mine[last[ok]]].argmax(axis=1)
         else:
-            est, fl = follow_walk(t, scans.time[mine], xy[mine], sigma[mine], maps, floors, prob[mine], ask, setting, scans.no_wifi[mine], seed=seed)
+            est, fl = follow_walk(t, scans.time[mine], xy[mine], sigma[mine], maps, floors, prob[mine], ask, setting, scans.no_wifi[mine], stride, seed=seed)
         ok = np.isfinite(est[:, 0])                    # nothing can be said before the first scan
         rows.append(np.column_stack([np.full(ok.sum(), i), np.linalg.norm(est - t.waypoints[:, 1:], axis=1)[ok], fl[ok] == floors.index(t.floor), est[ok], ask[ok]]))
-    return np.concatenate(rows)
+    return np.concatenate(rows) if rows else np.zeros((0, 6))
 
 
 # `share` of k-NN for scans with Wi-Fi and for beacons alone.
@@ -430,8 +454,8 @@ def run(args) -> List[Dict]:
     for site in args.sites:
         traces = [t for t in traces_all if t.site == site]
         floors = sorted({t.floor for t in traces})
-        maps = {f: WalkableMap(plans[site, f]) for f in floors}
-        offset = 10_000 * args.sites.index(site)         # makes walk numbers unique across malls
+        clean = {f: WalkableMap(plans[site, f]) for f in floors}
+        offset = WALK_IDS * args.sites.index(site)
         listing += [(offset + i, site, t.name, t.floor, t.phone, t.day) for i, t in enumerate(traces)]
         for split in args.splits:
             tr, va, te = split_walks(traces, split, args.split_seed)
@@ -439,12 +463,15 @@ def run(args) -> List[Dict]:
                 te = va
             if not te:
                 continue
+            maps, stride = copy.deepcopy(clean), step_length(traces, tr)
+            chosen.setdefault("step_length", {})[f"{site}/{split}"] = stride
             # A plan that shuts out the people who walked there is wrong, so its walls are ignored.
             for f in floors:
                 truth = [traces[i].waypoints[:, 1:] for i in tr if traces[i].floor == f]
                 if truth and maps[f].allows(np.concatenate(truth)).mean() < 0.8:
                     print(f"{site} {f}: the floor plan does not fit the walks, so walls are ignored")
                     maps[f].free[:] = True
+                    chosen.setdefault("walls_ignored", {}).setdefault(site, []).append(f)
             vocab = build_vocab(traces, tr, args.min_walks)
             train = Scans(traces, tr, vocab, floors, views=(None, 0))
             # The same walks as recorded and as a phone with limited Wi-Fi would see them.
@@ -471,21 +498,29 @@ def run(args) -> List[Dict]:
                 off = lambda p, s, k: float(np.linalg.norm(p[0] - s.xy, axis=1)[s.kind == k].mean()) if (s.kind == k).any() else 20.0
                 typical = [off(p_val, val, 0), off(p_few, val_few, 1), off(p_few, val_few, 2)]
                 fit_seconds = time.time() - t0
-                both = lambda s: sum(score_walks(traces, va, v, p, typical, maps, floors, s)[:, 1].mean() for v, p in ((val, p_val), (val_few, p_few)))
-                setting = min(SETTINGS, key=both)
+                def tuned(*cases):               # the filter setting with the lowest error on validation walks
+                    cost = lambda s: sum(r[:, 1].mean() for r in (score_walks(traces, va, v, p, typical, maps, floors, s, stride) for v, p in cases) if len(r))
+                    return min(SETTINGS, key=cost)
+                setting = tuned((val, p_val), (val_few, p_few))
                 chosen[f"{site}/{split}/{name}"] = {**choice, "filter": setting, "typical_error": typical}
-                tests = [(split, test, p_test)]
+                tests = [(split, test, p_test, setting)]
                 if len(parts) > 3:                # and what beacons between Wi-Fi scans are worth
                     few, p_test_few = parts[3], predictions[3]
-                    w = ~few.no_wifi
-                    tests += [("new-walk, limited Wi-Fi", few, p_test_few),
-                              ("the same, beacons ignored", few.only(w), tuple(a if a is None else a[w] for a in p_test_few))]
-                for label, scans, p in tests:
-                    for suffix, s in (("", None), ("+walk", setting)):
-                        r = score_walks(traces, te, scans, p, typical, maps, floors, s)
+                    tests += [("new-walk, limited Wi-Fi", few, p_test_few, setting)]
+                    keep = lambda s, p: (s.only(~s.no_wifi), tuple(a if a is None else a[~s.no_wifi] for a in p))
+                    if (~few.no_wifi).any():      # tuned for its own conditions, or the comparison would flatter the beacons
+                        alone = tuned(keep(val_few, p_few))
+                        chosen[f"{site}/{split}/{name}"]["filter_beacons_ignored"] = alone
+                        tests += [("the same, beacons ignored", *keep(few, p_test_few), alone)]
+                for label, scans, p, tuned_setting in tests:
+                    asked = sum(len(traces[i].waypoints) for i in te)
+                    for suffix, s in (("", None), ("+walk", tuned_setting)):
+                        r = score_walks(traces, te, scans, p, typical, maps, floors, s, stride)
+                        if not len(r):
+                            continue
                         r[:, 0] += offset
                         scores.setdefault((label, name + suffix), []).append(r)
-                        print(f"  {label:<26} {name + suffix:<12} median {np.median(r[:, 1]):5.2f} m  mean {r[:, 1].mean():5.2f}  90% {np.percentile(r[:, 1], 90):5.2f}  floor {r[:, 2].mean():.3f}  n={len(r)} ({fit_seconds:.0f}s)", flush=True)
+                        print(f"  {label:<26} {name + suffix:<12} median {np.median(r[:, 1]):5.2f} m  mean {r[:, 1].mean():5.2f}  90% {np.percentile(r[:, 1], 90):5.2f}  floor {r[:, 2].mean():.3f}  n={len(r)} of {asked} ({fit_seconds:.0f}s)", flush=True)
                 np.savez_compressed(out / "predictions" / f"{site}_{split}_{name}.npz", walk=[traces[i].name for i in test.walk], time=test.time,
                                     xy=p_test[0], sigma=np.asarray(typical)[test.kind] if p_test[1] is None else p_test[1], floor=p_test[2], floors=floors)
     rows = []

@@ -1,3 +1,4 @@
+import argparse
 import json
 
 import numpy as np
@@ -186,3 +187,112 @@ def test_turn_words():
     north, east = np.array([0.0, 1.0]), np.array([1.0, 0.0])
     assert nav.turn_words(north, east) == "right" and nav.turn_words(east, north) == "left"
     assert nav.turn_words(north, north) == "keep straight" and nav.turn_words(north, -north + 0.1 * east) == "sharp right"
+
+
+# ---------------------------------------------------------------- rules the results depend on
+
+def run_benchmark(monkeypatch, folder, traces, splits, models=("knn",), plan=make_plan):
+    plans = {("site1", f): plan() for f in {t.floor for t in traces}}
+    monkeypatch.setattr(mp, "load_mall", lambda *a: (traces, plans))
+    monkeypatch.setattr(mp, "SETTINGS", [{"trust": a, "drift": 0.3, "walls": True} for a in (0.15, 0.4, 1.0)])
+    args = mp.build_argparser().parse_args(["--out-dir", str(folder), "--sites", "site1", "--splits", *splits, "--models", *models,
+                                            "--epochs", "2", "--jobs", "1", "--bootstrap", "50", "--cpu"])
+    rows = {(r["split"], r["method"]): r for r in mp.run(args)}
+    return rows, json.loads((folder / "choices.json").read_text(encoding="utf-8"))
+
+
+def test_test_walks_never_influence_a_choice(tmp_path, monkeypatch):
+    traces = [make_walk(k) for k in range(40)]
+    before, choices = run_benchmark(monkeypatch, tmp_path / "a", traces, ["new-walk"], ("knn", "signal", "hybrid"))
+    for i in mp.split_walks(traces, "new-walk", 0)[2]:           # spoil the test walks: wrong places, wrong signals
+        t, other = traces[i], make_walk(100 + i)
+        t.wifi, t.beacons, t.scans = other.wifi, other.beacons, other.scans
+        t.waypoints = t.waypoints + [0, 7, 3]
+    after, spoiled = run_benchmark(monkeypatch, tmp_path / "b", traces, ["new-walk"], ("knn", "signal", "hybrid"))
+    assert choices == spoiled
+    assert after["new-walk", "knn"]["mean_m"] > before["new-walk", "knn"]["mean_m"] + 2
+
+
+def test_a_split_does_not_depend_on_the_splits_before_it(tmp_path, monkeypatch):
+    # The second visit walks through the block, where the plan has walls. That must not switch the walls off
+    # for the test on the second visit.
+    traces = [make_walk(k, day="2019-12-20" if k >= 24 else "2019-11-20") for k in range(40)]
+    for k, t in enumerate(traces):
+        t.start = float(k)
+        if k >= 24:
+            t.waypoints = t.waypoints + [0, 0, 8]
+    alone, _ = run_benchmark(monkeypatch, tmp_path / "a", traces, ["later-visit"])
+    second, choices = run_benchmark(monkeypatch, tmp_path / "b", traces, ["new-walk", "later-visit"])
+    assert choices["walls_ignored"] == {"site1": ["F1"]}         # the mixed training walks do not fit the plan
+    assert alone["later-visit", "knn+walk"]["mean_m"] == second["later-visit", "knn+walk"]["mean_m"]
+
+
+def test_step_length_is_learnt_from_training_walks():
+    traces = [make_walk(k) for k in range(10)]
+    middle, spread = mp.step_length(traces, list(range(10)))
+    assert middle == pytest.approx(0.65, abs=0.03) and spread == 0.1
+    for t in traces:                                             # a detector that finds every step twice
+        t.steps = np.repeat(t.steps, 2, axis=0)
+    assert mp.step_length(traces, list(range(10)))[0] == pytest.approx(0.33, abs=0.02)
+    assert mp.step_length(traces, [0, 1]) == (0.6, 0.2)          # too few walks to learn from
+
+
+def test_filter_follows_a_phone_without_motion_data():
+    t, maps = make_walk(1), {"F1": mp.WalkableMap(make_plan())}
+    t.steps = np.zeros((0, 3))
+    when = np.array([s[0] for s in t.scans])
+    est, _ = mp.follow_walk(t, when, t.position(when), np.full(len(when), 3.0), maps, ["F1"], np.ones((len(when), 1)), when, {"trust": 1.0, "drift": 0.3, "walls": True})
+    assert np.linalg.norm(est - t.position(when), axis=1)[3:].max() < 4      # it used to stay near the start of a 36 m walk
+
+
+def test_a_mall_without_wifi_is_still_tested(tmp_path, monkeypatch):
+    traces = [make_walk(k) for k in range(30)]
+    for t in traces:
+        t.wifi = []
+        t.scans = md.build_scans(t)
+    rows, _ = run_benchmark(monkeypatch, tmp_path, traces, ["new-walk"])
+    assert rows["new-walk", "knn"]["median_m"] < 6 and ("the same, beacons ignored", "knn") not in rows
+
+
+def test_unnamed_recordings_take_no_part_in_the_phone_test():
+    traces = [make_walk(k) for k in range(44)]
+    for k, t in enumerate(traces):                               # most walks do not say which phone made them
+        t.start, t.phone = float(k), "unknown" if k < 20 else "A" if k < 33 else "B"
+    tr, va, te = mp.split_walks(traces, "new-phone", 0)
+    assert te == list(range(33, 44)) and sorted(tr + va) == list(range(20, 33))
+    for t in traces[20:33]:
+        t.phone = "unknown"                                      # now only one phone is named
+    assert mp.split_walks(traces, "new-phone", 0) == ([], [], [])
+
+
+def test_directions_are_checked_against_the_true_position(tmp_path, monkeypatch):
+    traces = [make_walk(k) for k in range(20)]
+    plans = {("site1", "F1"): make_plan("Shoes")}
+    monkeypatch.setattr(nav, "load_mall", lambda *a: (traces, plans))
+    (tmp_path / "predictions").mkdir()
+    (tmp_path / "config.json").write_text(json.dumps({"sites": ["site1"]}), encoding="utf-8")
+    truth = np.concatenate([np.column_stack([np.full(5, k), np.zeros(5), np.ones(5), t.waypoints[:, 1:], t.waypoints[:, 0]]) for k, t in enumerate(traces)])
+
+    def share(scores):
+        np.save(tmp_path / "predictions" / "scores_new-walk_m.npy", scores)
+        nav.evaluate(argparse.Namespace(cache="x", results=str(tmp_path), split="new-walk", method="m", sites=["site1"], shops=1))
+        return json.loads((tmp_path / "navigation_new-walk_m.json").read_text(encoding="utf-8"))
+
+    perfect = share(truth)
+    assert perfect["right_direction"][0] == perfect["right_direction_counting_wrong_floors_as_wrong"] == 1.0
+    wrong_floor = truth.copy()
+    wrong_floor[::2, 2] = 0
+    assert share(wrong_floor)["right_direction"][0] == 1.0
+    assert share(wrong_floor)["right_direction_counting_wrong_floors_as_wrong"] < 0.7
+    monkeypatch.setattr(nav, "load_mall", lambda *a: (traces, {("site1", "F1"): make_plan("")}))
+    with pytest.raises(ValueError, match="no named shops"):
+        share(truth)
+
+
+def test_old_caches_are_refused(tmp_path):
+    import pickle
+    (tmp_path / "old.pkl").write_bytes(pickle.dumps(([], {})))
+    with pytest.raises(SystemExit, match="another version"):
+        md.load_mall(None, tmp_path / "old.pkl")
+    md.save_cache(tmp_path / "new.pkl", [make_walk(0)], {})
+    assert len(md.load_mall(None, tmp_path / "new.pkl")[0]) == 1

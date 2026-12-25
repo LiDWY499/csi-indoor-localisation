@@ -117,3 +117,36 @@ def test_intervals_resample_malls():
     assert mloc.across([1, 2, 3]) == "2.00"                                  # too few malls for an interval
     low, high = eval(mloc.across([4, 5, 6, 5, 4, 6, 5, 5]).split(" ", 1)[1])
     assert 4.3 < low < 5 < high < 5.7
+
+
+def test_explain_tells_new_ground_and_a_moved_plan_apart():
+    def scores(traces, ids, move):
+        rows = [np.column_stack([np.full(5, i), np.full(5, np.linalg.norm(move)), np.ones(5), traces[i].waypoints[:, 1:] + move, traces[i].waypoints[:, 0]]) for i in ids]
+        return np.concatenate(rows)
+
+    traces = [make_walk(k, day="2019-12-20" if k >= 24 else "2019-11-20") for k in range(40)]
+    row, = mloc.explain_mall(traces, {"later-visit": scores(traces, range(24, 40), np.array([6.0, 0.0]))})
+    assert row["largest_floor_shift"] == pytest.approx(6) and row["median_error_after_shift"] == pytest.approx(0, abs=1e-6)
+    assert row["beyond_5m"] == 0 and row["strong_wifi_known"] == 1 and row["beacons_known"] == 1 and row["days_after_last_training_walk"] == 30
+    for t in traces[24:]:
+        t.waypoints = t.waypoints + [0, 0, 14]                               # the second visit uses the other corridor
+        t.wifi = [(when, ["new" + n for n in names], rssi, age) for when, names, rssi, age in t.wifi]
+    row, = mloc.explain_mall(traces, {"later-visit": scores(traces, range(24, 40), np.array([6.0, 0.0]))})
+    assert row["beyond_5m"] == 1 and row["median_error_on_covered_ground"] is None and row["strong_wifi_known"] == 0
+
+
+def test_differences_use_waypoints_both_could_score():
+    a = np.array([[1, 5.0, 1, 0, 0, 0.0], [1, 7.0, 1, 0, 0, 4.0], [2, 100.0, 1, 0, 0, 0.0]])
+    b = np.array([[1, 1.0, 1, 0, 0, 0.0], [1, 2.0, 1, 0, 0, 4.0]])
+    assert mloc.on_shared_waypoints(a, b) == (6.0, 1.5)
+
+
+def test_inventory_survives_a_malformed_recording(tmp_path, capsys):
+    with zipfile.ZipFile(tmp_path / "x.zip", "w") as z:
+        for k in range(6):
+            z.writestr(f"m/F1/path_data_files/{k}.txt", raw_walk(k))
+        z.writestr("m/F1/path_data_files/bad.txt", "#\tstartTime:1\n\x00\x00junk\tTYPE_WAYPOINT\t1\t1\n")
+        z.writestr("m/F1/path_data_files/deeper/7.txt", raw_walk(7))
+    mloc.main(["inventory", "--data", str(tmp_path / "x.zip"), "--out-dir", str(tmp_path / "o"), "--jobs", "1"])
+    log = capsys.readouterr().out
+    assert "1 text files are not where recordings are expected" in log and "6 walks, 1 kinds of phone, 1 recordings that cannot be used" in log
