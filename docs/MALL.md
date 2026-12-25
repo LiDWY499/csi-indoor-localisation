@@ -5,10 +5,10 @@ The long-term goal is an indoor "GPS" that guides people around a shopping mall.
 ## Summary
 
 - **CSI fingerprints do not suit this goal.** They mark a spot, not an area. Models recognised the same spot minutes later 88 % of the time and failed half a metre away, and fingerprints 3 cm apart were already mostly unrelated. Most phones do not give apps CSI anyway.
-- **Ordinary phone signals do.** In two real malls, Wi-Fi and Bluetooth strength with step tracking placed held-out walks to 5.1 m (median) and the right floor 99 % of the time.
+- **Ordinary phone signals do.** In two real malls, Wi-Fi and Bluetooth strength with step tracking placed held-out walks to 5.3 m (median) and the right floor 99 % of the time.
 - **The directions were right 85 % of the time** on held-out walks, and 98 % when the position was within 3 m.
 - **It holds up in 36 malls.** In a typical mall the median error on new walks was 4.1 m, with the right floor 99.7 % of the time. More Bluetooth beacons meant lower errors.
-- **It now works on a phone that rarely scans for Wi-Fi.** Bluetooth beacons fill the gaps. For a second phone in the first mall, the median error fell from 13.4 m to 6.4 m, with no change for the survey phone. This needs a mall with beacons.
+- **It now works better on a phone that rarely scans for Wi-Fi.** Bluetooth beacons fill the gaps. For a second phone in the first mall, the median error fell from 13.4 m to 5.9 m. The survey phone's error on that visit did not change measurably. This needs a mall with beacons.
 - **The report's Transformer was weaker than k-NN.** A new Transformer that reads a scan as a set of signals was 2.3 m better than it. Averaging the new Transformer with k-NN gave the lowest mean error on new walks.
 
 ## Datasets
@@ -34,28 +34,26 @@ The long-term goal is an indoor "GPS" that guides people around a shopping mall.
 
 ### New walks, both malls
 
-A random fifth of the walks on every floor.
+A random fifth of the walks on every floor. Learning the step length ([see below](#phones-that-limit-wi-fi-scanning)) did not help in these two malls: `hybrid+walk` became 0.13 m [0.02, 0.24] worse. A random forest was tested with the earlier version only. It was much worse than k-NN (8.1 m median with step tracking, against 5.2 m) and has been left out since.
 
 | Method | Median error, m | Mean error, m [95 % interval] | 90 % within, m | Within 5 m | Right floor |
 | --- | --- | --- | --- | --- | --- |
 | knn | 6.14 | 8.13 [7.36, 8.92] | 16.5 | 40 % | 97.9 % |
-| knn+walk | 5.18 | 6.84 [6.09, 7.70] | 12.9 | 48 % | 98.6 % |
-| rf | 8.45 | 10.86 [9.76, 12.05] | 20.4 | 24 % | 96.0 % |
-| rf+walk | 8.07 | 9.88 [8.85, 11.07] | 17.9 | 28 % | 96.7 % |
+| knn+walk | 5.22 | 6.90 [6.15, 7.78] | 13.3 | 48 % | 98.6 % |
 | report | 8.40 | 9.90 [9.17, 10.68] | 18.2 | 23 % | 98.4 % |
-| report+walk | 8.24 | 9.88 [9.05, 10.84] | 18.3 | 23 % | 98.3 % |
+| report+walk | 8.23 | 9.91 [9.07, 10.88] | 18.2 | 23 % | 98.3 % |
 | signal | 6.25 | 7.57 [6.94, 8.26] | 14.4 | 39 % | 98.1 % |
-| signal+walk | 5.67 | 6.80 [6.20, 7.47] | 12.4 | 43 % | 99.4 % |
+| signal+walk | 5.62 | 6.73 [6.12, 7.40] | 12.1 | 44 % | 99.4 % |
 | hybrid | 5.71 | 7.29 [6.63, 7.95] | 14.8 | 43 % | 98.1 % |
-| hybrid+walk | 5.06 | 6.32 [5.72, 6.98] | 11.6 | 50 % | 99.4 % |
+| hybrid+walk | 5.29 | 6.46 [5.86, 7.10] | 11.7 | 47 % | 99.4 % |
 
 Paired differences in mean error, with 95 % intervals:
 
-- Step tracking helped: −0.96 m [−1.34, −0.58] for the hybrid.
-- With step tracking, the hybrid beat k-NN by 0.52 m [0.19, 0.91] and the report's Transformer by 3.55 m [2.89, 4.27].
+- Step tracking helped: −0.83 m [−1.23, −0.43] for the hybrid.
+- With step tracking, the hybrid beat k-NN by 0.45 m [0.13, 0.85] and the report's Transformer by 3.46 m [2.80, 4.18].
 - Without it, the new Transformer beat the report's by 2.32 m [1.84, 2.79] and k-NN by 0.56 m [0.06, 1.06].
 
-The first mall was easier (4.3 m median for `hybrid+walk`) than the second (6.3 m), which has fewer walks per floor and far fewer beacons.
+The first mall was easier (4.8 m median for `hybrid+walk`) than the second (6.6 m), which has fewer walks per floor and far fewer beacons.
 
 ### Phones that limit Wi-Fi scanning
 
@@ -72,12 +70,12 @@ These changes were designed from what the phone recorded, not from its test erro
 
 | Phone | Walks | Before: median / mean, m | Now: median / mean, m | Change in mean [95 % interval] |
 | --- | --- | --- | --- | --- |
-| Second phone | 11 | 13.39 / 16.02 | 6.38 / 6.83 | −9.19 [−14.70, −4.68] |
-| Survey phone | 48 | 4.21 / 5.18 | 4.51 / 5.17 | −0.01 [−0.22, +0.21] |
+| Second phone | 11 | 13.39 / 16.02 | 5.85 / 6.85 | −9.17 [−14.63, −4.59] |
+| Survey phone | 48 | 4.21 / 5.18 | 4.44 / 5.12 | −0.06 [−0.39, +0.30] |
 
-Three more walks from the second phone had no Wi-Fi scan at all and could not be placed before. With them, its median is 6.07 m. Its right-floor rate fell from 97 % to 90 % on the same waypoints: beacons seem to say less about the floor. Why has not been checked; hearing them through open atriums is one possibility.
+Three more walks from the second phone had no Wi-Fi scan at all and could not be placed before. With them, its median is 5.91 m. Its right-floor rate fell from 97 % to 90 % on the same waypoints: beacons seem to say less about the floor. Why has not been checked; hearing them through open atriums is one possibility.
 
-On new walks in both malls the change was +0.07 m [−0.15, +0.30], so normal phones lost nothing measurable.
+On new walks in both malls the mean error rose by 0.20 m [0.00, 0.41], so normal phones may pay a small price.
 
 **Simulated limit.** The new-walk test with only the first four Wi-Fi scans of each walk. Median / mean error in metres.
 
@@ -85,11 +83,10 @@ Both malls:
 
 | Method | All Wi-Fi scans | Four scans, beacons used | Four scans, beacons ignored |
 | --- | --- | --- | --- |
-| knn+walk | 5.18 / 6.84 | 6.31 / 8.05 | 6.97 / 8.85 |
-| rf+walk | 8.07 / 9.88 | 8.85 / 10.50 | 10.18 / 12.07 |
-| report+walk | 8.24 / 9.88 | 8.94 / 10.47 | 11.21 / 12.94 |
-| signal+walk | 5.67 / 6.80 | 6.65 / 7.84 | 7.84 / 9.18 |
-| hybrid+walk | 5.06 / 6.32 | 5.85 / 7.27 | 6.53 / 8.24 |
+| knn+walk | 5.22 / 6.90 | 6.25 / 8.01 | 7.06 / 8.87 |
+| report+walk | 8.23 / 9.91 | 9.20 / 10.66 | 10.53 / 12.05 |
+| signal+walk | 5.62 / 6.73 | 6.73 / 7.76 | 7.65 / 8.78 |
+| hybrid+walk | 5.29 / 6.46 | 5.94 / 7.26 | 6.66 / 8.28 |
 
 A third mall (MLoc sample, 16 test walks on one floor):
 
@@ -102,9 +99,9 @@ A third mall (MLoc sample, 16 test walks on one floor):
 
 Here beacons lower the mean error of `hybrid+walk` by 4.6 m [2.6, 6.7], and four scans with beacons are about as good as all Wi-Fi scans (0.3 m worse [−0.1, 0.6]).
 
-**Correction.** An earlier version of this page gave a gain of 15.6 m in the third mall. It was too large. The filter assumed that every step covers 0.65 m; in the third mall it is 0.43 m, so tracking without beacons overshot badly. Step length is now learnt from the training walks, and the case without beacons gets its own filter settings. The third-mall table above uses the corrected method. The tables for the first two malls still come from the earlier version, where the step length was nearly right (0.60 and 0.63 m); they are being re-run.
+**Correction.** An earlier version of this page gave a gain of 15.6 m in the third mall. It was too large. The filter assumed that every step covers 0.65 m; in the third mall it is 0.43 m, so tracking without beacons overshot badly. Step length is now learnt from the training walks, and the case without beacons gets its own filter settings. The other tables for these malls use it too, apart from the column marked “Before”. The 36-mall tables do not yet.
 
-In the first two malls the gain was 1.0 m [0.2, 1.8] with the earlier version, partly because most walks last only 30 to 40 seconds and partly because the second mall has few beacons.
+In the first two malls the step length was nearly right (0.60 and 0.63 m), and the gain from beacons hardly changed. It is smaller there: 1.0 m [0.5, 1.6] over both, 1.5 m [0.8, 2.2] in the first and 0.3 m [−0.5, 1.4] in the second. Most walks there last only 30 to 40 seconds, and the second mall has few beacons.
 
 ### A later visit, first mall
 
@@ -113,15 +110,13 @@ Trained on November walks, tested on 62 walks from December on the floors that w
 | Method | Median error, m | Mean error, m [95 % interval] | 90 % within, m | Within 5 m | Right floor |
 | --- | --- | --- | --- | --- | --- |
 | knn | 5.92 | 8.30 [6.79, 10.05] | 19.9 | 43 % | 85.5 % |
-| knn+walk | 5.21 | 6.28 [5.36, 7.39] | 12.1 | 47 % | 94.3 % |
-| rf | 8.43 | 9.89 [8.57, 11.40] | 17.0 | 22 % | 87.8 % |
-| rf+walk | 8.26 | 8.06 [7.06, 9.05] | 13.4 | 27 % | 92.4 % |
+| knn+walk | 5.09 | 6.37 [5.41, 7.50] | 12.3 | 48 % | 94.3 % |
 | report | 6.73 | 8.12 [6.93, 9.51] | 15.9 | 36 % | 88.2 % |
-| report+walk | 5.89 | 6.64 [5.90, 7.43] | 11.8 | 37 % | 92.0 % |
+| report+walk | 5.92 | 6.65 [5.91, 7.46] | 11.6 | 38 % | 92.0 % |
 | signal | 5.91 | 7.16 [6.28, 8.18] | 13.1 | 40 % | 88.5 % |
-| signal+walk | 5.30 | 5.67 [5.07, 6.34] | 9.8 | 47 % | 90.8 % |
+| signal+walk | 5.32 | 5.48 [4.88, 6.16] | 9.1 | 45 % | 90.8 % |
 | hybrid | 5.18 | 6.96 [5.92, 8.17] | 14.5 | 48 % | 88.5 % |
-| hybrid+walk | 5.17 | 5.68 [4.91, 6.57] | 10.4 | 47 % | 90.8 % |
+| hybrid+walk | 4.93 | 5.65 [4.86, 6.59] | 10.6 | 52 % | 90.8 % |
 
 ## 36 malls (MLoc)
 
@@ -169,9 +164,9 @@ The first run counted 20 malls for this test. In 16 of them the training walks d
 
 | Test | Right direction (within 45°) | Opposite direction |
 | --- | --- | --- |
-| New walks | 85 % [83 %, 88 %] | 1.5 % |
-| New walks, four Wi-Fi scans | 82 % [78 %, 84 %] | 1.9 % |
-| Later visit, first mall | 88 % [82 %, 92 %] | 1.5 % |
+| New walks | 85 % [82 %, 87 %] | 1.5 % |
+| New walks, four Wi-Fi scans | 82 % [78 %, 85 %] | 1.9 % |
+| Later visit, first mall | 85 % [79 %, 90 %] | 1.6 % |
 
 On new walks, by position error:
 
@@ -179,10 +174,10 @@ On new walks, by position error:
 | --- | --- |
 | 0–3 m | 98 % |
 | 3–6 m | 94 % |
-| 6–10 m | 80 % |
-| over 10 m | 56 % |
+| 6–10 m | 78 % |
+| over 10 m | 57 % |
 
-Routes under about 20 m and wrong floors were left out. Shop doors are not marked on the plans, so routes end beside the shop.
+Routes under about 20 m and wrong floors were left out. Counting wrong floors as wrong directions gives 84 %, 81 % and 78 %. Shop doors are not marked on the plans, so routes end beside the shop.
 
 ## Months later, mostly different phones (UJIIndoorLoc)
 
@@ -263,7 +258,7 @@ At 2 cm both methods work. From 10 cm on, neither is much better than a constant
 
 ## Demo
 
-`demo/index.html` replays held-out walks in the second mall and gives live directions to any named shop, across floors.
+`demo/index.html` replays held-out walks in the second mall and gives live directions to any named shop, across floors. It was made before the step-length correction, which changed that mall's mean error by 0.04 m [−0.11, 0.19].
 
 ```bat
 python src\mall_data.py --data-dir indoor-location-competition-20 --out data\mall.pkl
