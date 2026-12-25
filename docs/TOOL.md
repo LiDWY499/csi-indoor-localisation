@@ -78,6 +78,10 @@ The settings are chosen on walks that are used neither for learning nor for test
 - A floor change during a recording is not followed well: the floor is worked out from all scans so far.
 - Recordings of signals can reveal where a person was, and surveys list the access points of a building. Ask the building's owner before you survey it, and do not publish recordings of other people.
 
+## Licence
+
+[MIT](../LICENSE): anyone may use, change and share the tool if the copyright notice stays with it. Recordings are not covered; they belong to whoever made them.
+
 ## Tests
 
 ```sh

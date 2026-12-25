@@ -120,6 +120,10 @@ The tests build small synthetic datasets, so no download is needed. They cover d
 - Record several sessions per distance and direction, with a phase calibration after each receiver restart, and hold out whole sessions for testing.
 - Test real changes of device orientation, which needs new recordings.
 
+## Licence
+
+The code and documentation are under the [MIT licence](LICENSE). It does not cover the datasets, which are not included here and keep their owners' terms. MLoc states no licence, so do not share its files.
+
 ## Attribution and provenance
 
 The experiments use the Qiang CSI and Figshare Intel 5300 datasets referenced in the experiment guide. The Qiang datasets are by X. Zhu and colleagues, who ask users to cite X. Zhu et al., "BLS-Location: a wireless fingerprint localization algorithm based on broad learning," *IEEE Transactions on Mobile Computing*, 22(1), 2023, and X. Zhu et al., "Intelligent fingerprint-based localization scheme using CSI images for Internet of Things," *IEEE Transactions on Network Science and Engineering*, 9(4), 2022. Dataset ownership and reuse conditions remain with their authors; datasets are not redistributed here. The DeepFi-style implementation should not be presented as the original authors’ implementation.

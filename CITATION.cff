@@ -3,6 +3,7 @@ message: If you use this software, please cite it.
 type: software
 title: "indoorpos: how well can a phone be positioned in a building?"
 version: 0.1.0
+license: MIT
 authors:
   - family-names: Li
     given-names: Derek

@@ -1,5 +1,5 @@
 [build-system]
-requires = ["setuptools>=68"]
+requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -9,6 +9,8 @@ description = "Position a phone inside a building from Wi-Fi, Bluetooth beacons,
 readme = "docs/TOOL.md"
 requires-python = ">=3.10"
 authors = [{ name = "Derek Li" }]
+license = "MIT"
+license-files = ["LICENSE"]
 dependencies = ["numpy", "scipy", "joblib", "matplotlib", "torch", "h5py", "scikit-learn<1.11"]
 
 [project.optional-dependencies]
