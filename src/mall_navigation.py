@@ -32,7 +32,7 @@ class FloorGraph:
     """Walkable half-metre cells joined to their neighbours. Cells near walls cost more, so routes keep to the middle."""
 
     def __init__(self, plan: FloorPlan):
-        from mall_positioning import WalkableMap
+        from walking_filter import WalkableMap
         area = WalkableMap(plan)
         self.plan, self.cell = plan, area.cell
         parts, _ = label(area.free, structure=np.ones((3, 3)))
@@ -229,7 +229,8 @@ def evaluate(args) -> None:
 
 
 def write_demo(args) -> None:
-    from mall_positioning import MagneticMap, WalkableMap, follow_walk, split_walks
+    from mall_positioning import split_walks
+    from walking_filter import MagneticMap, WalkableMap, follow_walk
     traces, plans = load_mall(None, Path(args.cache))
     local = {t.name: t for t in traces if t.site == args.site}
     results = Path(args.results)

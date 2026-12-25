@@ -17,30 +17,18 @@ from __future__ import annotations
 # training walk that was not hidden. `summary` in mloc_benchmark.py combines the malls.
 import copy
 import json
-from dataclasses import replace
 from pathlib import Path
-from typing import Dict, List, Tuple
+from typing import Dict, List
 
 import numpy as np
 from joblib import Parallel, delayed
-from scipy.spatial import cKDTree
 
 import mall_positioning as mp
 from csi_common import ensure_dir, save_json
 from mall_data import Trace
+from walking_filter import SETTINGS, compare_settings, one_walk, slim
 
 SESSION = 30 * 60.0            # seconds
-METHOD = "knn+walk+magnetic"
-
-
-def slim(t: Trace) -> Trace:       # what the filter and the magnetic map need
-    return replace(t, wifi=[], scans=[], beacons=None)
-
-
-# Metres from each waypoint of a walk to the nearest place where one of `ids` walked on that floor.
-def distance_to_survey(t: Trace, traces: List[Trace], ids: List[int]) -> np.ndarray:
-    path = [traces[i].position(np.arange(0, traces[i].waypoints[-1, 0] + 1, 1.0)) for i in ids if traces[i].floor == t.floor]
-    return cKDTree(np.concatenate(path)).query(t.waypoints[:, 1:])[0] if path else np.full(len(t.waypoints), np.inf)
 
 
 class Study:
@@ -51,7 +39,7 @@ class Study:
         self.train, self.val, self.test = mp.split_walks(traces, "new-walk", seed)
         self.floors = sorted({t.floor for t in traces})
         self.maps = {f: mp.WalkableMap(plans[site, f]) for f in self.floors}
-        for f in choices.get("walls_ignored", {}).get(site, []):
+        for f in choices.get("walls_ignored", {}).get(f"{site}/new-walk", []):
             self.maps[f].free[:] = True
         chosen = choices[f"{site}/new-walk/knn"]
         self.k, self.setting = chosen["k"], chosen["filter"].get("+walk+magnetic", chosen["filter"]["+walk"])
@@ -61,7 +49,7 @@ class Study:
         self.predict = mp.fit_knn(self.full, self.full, len(self.floors), 0, None, ks=self.k)[0]
 
     def scans(self, ids, views=(None,), vocab=None, marked_only: bool = False):
-        return mp.Scans(self.traces, ids, vocab or self.vocab, self.floors, views=views, marked_only=marked_only)
+        return mp.Scans(self.traces, ids, self.vocab if vocab is None else vocab, self.floors, views=views, marked_only=marked_only)
 
     def usual(self, predict, vocab=None) -> List[float]:
         a, b = self.scans(self.val, vocab=vocab), self.scans(self.val, (mp.LIMIT,), vocab)
@@ -79,7 +67,7 @@ class Study:
         typical, rest = self.usual(predict, vocab), (self.maps, self.floors, gait, 0, magnetic)
         options = [{**self.setting, "trust": a} for a in (0.15, 0.4, 1.0)]
         cases = [mp.walk_by_walk(self.traces, self.val, s, predict(s), typical) for s in checks]
-        setting = options[int(np.argmin(mp.compare_settings(cases, options, self.jobs, *rest)))]
+        setting = options[int(np.argmin(compare_settings(cases, options, self.jobs, *rest)))]
         out = {}
         for name, view in views.items():
             test = self.scans(self.test, (view,), vocab)
@@ -117,7 +105,7 @@ class Study:
                 here = [int(j) for j in train[keep & floor]]
                 tasks.append((name, i, (part.time, xy, np.asarray(typical)[part.kind], prob, part.no_wifi), here))
         light = {j: slim(self.traces[j]) for j in [*self.train, *self.test]}
-        rows = Parallel(n_jobs=self.jobs)(delayed(one_walk)(i, light[i], signals, [light[j] for j in here], self.maps, self.floors, self.setting, self.gait) for _, i, signals, here in tasks)
+        rows = Parallel(n_jobs=self.jobs, max_nbytes=None)(delayed(one_walk)(i, light[i], signals, [light[j] for j in here], self.maps, self.floors, self.setting, self.gait) for _, i, signals, here in tasks)
         return {f"other times: {name}": np.concatenate([r for (n, *_), r in zip(tasks, rows) if n == name]) for name in ("other times", "control", "all")} if tasks else {}
 
     def baselines(self) -> Dict[str, np.ndarray]:
@@ -141,11 +129,13 @@ class Study:
         out["floor centre"] = np.concatenate(rows)
         return out
 
-    def without_plan(self) -> np.ndarray:
+    def without_plan(self, usual: np.ndarray) -> np.ndarray:
+        if not self.setting["walls"]:              # the full method already ignores the walls in this mall
+            return usual
         typical = self.usual(self.predict)
         cases = [mp.walk_by_walk(self.traces, self.val, s, self.predict(s), typical) for s in (self.scans(self.val), self.scans(self.val, (mp.LIMIT,)))]
-        options = [{**s, "magnetic": self.setting.get("magnetic", 0)} for s in mp.SETTINGS if not s["walls"]]
-        setting = options[int(np.argmin(mp.compare_settings(cases, options, self.jobs, self.maps, self.floors, self.gait, 0, self.magnetic)))]
+        options = [{**s, "magnetic": self.setting.get("magnetic", 0)} for s in SETTINGS if not s["walls"]]
+        setting = options[int(np.argmin(compare_settings(cases, options, self.jobs, self.maps, self.floors, self.gait, 0, self.magnetic)))]
         test = self.scans(self.test)
         return mp.score_walks(self.traces, self.test, test, self.predict(test), typical, self.maps, self.floors, setting, self.gait, magnetic=self.magnetic)
 
@@ -167,15 +157,7 @@ class Study:
             vocab = mp.build_vocab(self.traces, some, self.min_walks)
             for _, r in (self.refit(sorted(some), vocab, {"all Wi-Fi": every}, sensors_too=True) if vocab else {}).items():
                 out[f"survey {share:.0%}".replace("%", " %")] = r
-        return {**out, "without plan": self.without_plan(), **self.baselines(), **self.other_times()}
-
-
-# Score one walk with a magnetic map made from the given training walks, and add the distance to the nearest of them.
-def one_walk(i: int, t: Trace, signals, training: List[Trace], maps, floors, setting, gait) -> np.ndarray:
-    magnetic = mp.MagneticMap(training, list(range(len(training))))
-    r = mp.score_walk(i, t, signals, maps, floors, setting, gait, 0, magnetic)
-    away = distance_to_survey(t, training, list(range(len(training))))
-    return np.column_stack([r, np.interp(r[:, 5], t.waypoints[:, 0], away)])
+        return {**out, "without plan": self.without_plan(out["beacons 100 %, all Wi-Fi"]), **self.baselines(), **self.other_times()}
 
 
 def run_studies(traces: List[Trace], plans: Dict, site: str, results: Path, seed: int, jobs: int = -1) -> Dict[str, np.ndarray]:

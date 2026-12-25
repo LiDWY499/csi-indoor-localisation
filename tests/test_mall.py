@@ -9,6 +9,7 @@ pytest.importorskip("torch")
 import mall_data as md  # noqa: E402
 import mall_navigation as nav  # noqa: E402
 import mall_positioning as mp  # noqa: E402
+import walking_filter as wf  # noqa: E402
 
 
 def square(x0, y0, x1, y1):
@@ -97,14 +98,14 @@ def test_splits_keep_walks_apart_and_later_visits_for_testing():
 
 def test_walking_filter_smooths_noisy_positions():
     plan, gain = make_plan(), []
-    maps = {"F1": mp.WalkableMap(plan)}
+    maps = {"F1": wf.WalkableMap(plan)}
     assert maps["F1"].allows(np.array([[5.0, 2.0], [20.0, 10.0], [60.0, 2.0]])).tolist() == [True, False, False]
     for k in range(6):
         t = make_walk(k)
         when = np.array([s[0] for s in t.scans])
         noisy = t.position(when) + np.random.default_rng(k).normal(0, 4, (len(when), 2))
         ask = when[4:]
-        est, floor = mp.follow_walk(t, when, noisy, np.full(len(when), 5.0), maps, ["F1"], np.ones((len(when), 1)), ask, {"trust": 1.0, "drift": 0.1, "walls": True})
+        est, floor = wf.follow_walk(t, when, noisy, np.full(len(when), 5.0), maps, ["F1"], np.ones((len(when), 1)), ask, {"trust": 1.0, "drift": 0.1, "walls": True})
         e = lambda p: np.linalg.norm(p - t.position(ask), axis=1).mean()
         gain.append((e(est), e(noisy[4:])))
     gain = np.mean(gain, axis=0)
@@ -112,12 +113,12 @@ def test_walking_filter_smooths_noisy_positions():
 
 
 def test_filter_never_uses_later_signals():
-    t, maps = make_walk(1), {"F1": mp.WalkableMap(make_plan())}
+    t, maps = make_walk(1), {"F1": wf.WalkableMap(make_plan())}
     when = np.array([s[0] for s in t.scans])
     xy = t.position(when)
     changed = xy.copy()
     changed[6:] += 15
-    run = lambda p: mp.follow_walk(t, when, p, np.full(len(p), 3.0), maps, ["F1"], np.ones((len(p), 1)), when[:6] + 0.5, mp.SETTINGS[0])[0]
+    run = lambda p: wf.follow_walk(t, when, p, np.full(len(p), 3.0), maps, ["F1"], np.ones((len(p), 1)), when[:6] + 0.5, wf.SETTINGS[0])[0]
     assert np.allclose(run(xy), run(changed))
 
 
@@ -155,7 +156,7 @@ def test_benchmark_runs_every_model(tmp_path, monkeypatch):
     traces = [make_walk(k, floor=("F1", "F2")[k // 2 % 2]) for k in range(40)]
     plans = {("site1", f): make_plan() for f in ("F1", "F2")}
     monkeypatch.setattr(mp, "load_mall", lambda *a: (traces, plans))
-    monkeypatch.setattr(mp, "SETTINGS", mp.SETTINGS[:2])
+    monkeypatch.setattr(wf, "SETTINGS", wf.SETTINGS[:2])
     args = mp.build_argparser().parse_args(["--out-dir", str(tmp_path), "--sites", "site1", "--splits", "new-walk", "--epochs", "8",
                                             "--rf-trees", "20", "--jobs", "1", "--bootstrap", "200", "--cpu"])
     everything = mp.run(args)
@@ -174,7 +175,7 @@ def test_routes_go_around_walls_and_change_floor():
         mall.find("zoo")
     (floor, path, leave), = mall.route("F1", (5, 10), "Shoes")
     assert floor == "F1" and not leave
-    assert mp.WalkableMap(plans["m", "F1"]).allows(path).all()
+    assert wf.WalkableMap(plans["m", "F1"]).allows(path).all()
     assert np.linalg.norm(path[-1] - [36, 10]) < 3
     assert 30 < np.linalg.norm(np.diff(path, axis=0), axis=1).sum() < 48     # straight through the block would be 31 m
     legs = mall.route("F1", (20, 2), "Books & Co")
@@ -194,7 +195,7 @@ def test_turn_words():
 def run_benchmark(monkeypatch, folder, traces, splits, models=("knn",), plan=make_plan):
     plans = {("site1", f): plan() for f in {t.floor for t in traces}}
     monkeypatch.setattr(mp, "load_mall", lambda *a: (traces, plans))
-    monkeypatch.setattr(mp, "SETTINGS", [{"trust": a, "drift": 0.3, "walls": True} for a in (0.15, 0.4, 1.0)])
+    monkeypatch.setattr(wf, "SETTINGS", [{"trust": a, "drift": 0.3, "walls": True} for a in (0.15, 0.4, 1.0)])
     args = mp.build_argparser().parse_args(["--out-dir", str(folder), "--sites", "site1", "--splits", *splits, "--models", *models,
                                             "--epochs", "2", "--jobs", "1", "--bootstrap", "50", "--cpu"])
     rows = {(r["split"], r["method"]): r for r in mp.run(args)}
@@ -223,26 +224,26 @@ def test_a_split_does_not_depend_on_the_splits_before_it(tmp_path, monkeypatch):
             t.waypoints = t.waypoints + [0, 0, 8]
     alone, _ = run_benchmark(monkeypatch, tmp_path / "a", traces, ["later-visit"])
     second, choices = run_benchmark(monkeypatch, tmp_path / "b", traces, ["new-walk", "later-visit"])
-    assert choices["walls_ignored"] == {"site1": ["F1"]}         # the mixed training walks do not fit the plan
+    assert choices["walls_ignored"] == {"site1/new-walk": ["F1"]}         # the mixed training walks do not fit the plan
     assert alone["later-visit", "knn+walk"]["mean_m"] == second["later-visit", "knn+walk"]["mean_m"]
 
 
 def test_step_length_and_plan_direction_are_learnt_from_training_walks():
     traces = [make_walk(k) for k in range(10)]
-    length, spread, turn, turn_spread = mp.learn_gait(traces, list(range(10)))
+    length, spread, turn, turn_spread = wf.learn_gait(traces, list(range(10)))
     assert length == pytest.approx(0.65, abs=0.03) and spread == 0.1 and turn == pytest.approx(0, abs=0.02) and turn_spread == 0.1
     for t in traces:                                             # a detector that finds every step twice, and a plan turned by 170 degrees
         t.steps = np.repeat(t.steps, 2, axis=0) - [0, 0, np.radians(170)]
-    length, _, turn, _ = mp.learn_gait(traces, list(range(10)))
+    length, _, turn, _ = wf.learn_gait(traces, list(range(10)))
     assert length == pytest.approx(0.33, abs=0.02) and np.degrees(turn) == pytest.approx(170, abs=1)
-    assert mp.learn_gait(traces, [0, 1]) == mp.USUAL_GAIT        # too few walks to learn from
+    assert wf.learn_gait(traces, [0, 1]) == wf.USUAL_GAIT        # too few walks to learn from
 
 
 def test_filter_follows_a_phone_without_motion_data():
-    t, maps = make_walk(1), {"F1": mp.WalkableMap(make_plan())}
+    t, maps = make_walk(1), {"F1": wf.WalkableMap(make_plan())}
     t.steps = np.zeros((0, 3))
     when = np.array([s[0] for s in t.scans])
-    est, _ = mp.follow_walk(t, when, t.position(when), np.full(len(when), 3.0), maps, ["F1"], np.ones((len(when), 1)), when, {"trust": 1.0, "drift": 0.3, "walls": True})
+    est, _ = wf.follow_walk(t, when, t.position(when), np.full(len(when), 3.0), maps, ["F1"], np.ones((len(when), 1)), when, {"trust": 1.0, "drift": 0.3, "walls": True})
     assert np.linalg.norm(est - t.position(when), axis=1)[3:].max() < 4      # it used to stay near the start of a 36 m walk
 
 
@@ -325,11 +326,11 @@ def test_magnetic_strength_ignores_how_the_phone_is_held():
 
 def test_magnetic_map_corrects_wrong_steps():
     traces = [add_magnetic(make_walk(k), off=[-4, 0, 4][k % 3]) for k in range(30)]
-    where, maps, gain = mp.MagneticMap(traces, list(range(20))), {"F1": mp.WalkableMap(make_plan())}, []
+    where, maps, gain = wf.MagneticMap(traces, list(range(20))), {"F1": wf.WalkableMap(make_plan())}, []
     assert 5 < where.offset.min() and where.offset.max() < 40                # the phones differ by 0 to 8, squared and averaged
     for t in traces[20:]:
         first, ask = np.array([1.0]), np.arange(10, 24, 2.0)                 # one signal at the start, then steps alone
-        run = lambda s: mp.follow_walk(t, first, t.position(first), np.array([1.5]), maps, ["F1"], np.ones((1, 1)), ask,
+        run = lambda s: wf.follow_walk(t, first, t.position(first), np.array([1.5]), maps, ["F1"], np.ones((1, 1)), ask,
                                        {"trust": 1.0, "drift": 0.3, "walls": True, **s}, gait=(0.5, 0.15, 0.0, 0.2), magnetic=where)[0]
         gain.append([np.linalg.norm(run(s) - t.position(ask), axis=1).mean() for s in ({}, {"magnetic": 0.3})])
     without, with_field = np.mean(gain, axis=0)
@@ -338,9 +339,9 @@ def test_magnetic_map_corrects_wrong_steps():
 
 def test_magnetic_readings_are_not_used_early():
     traces = [add_magnetic(make_walk(k)) for k in range(12)]
-    where, maps, t = mp.MagneticMap(traces, list(range(10))), {"F1": mp.WalkableMap(make_plan())}, traces[11]
+    where, maps, t = wf.MagneticMap(traces, list(range(10))), {"F1": wf.WalkableMap(make_plan())}, traces[11]
     when = np.array([s[0] for s in t.scans])
-    run = lambda: mp.follow_walk(t, when, t.position(when), np.full(len(when), 4.0), maps, ["F1"], np.ones((len(when), 1)), when[:6] + 0.5,
+    run = lambda: wf.follow_walk(t, when, t.position(when), np.full(len(when), 4.0), maps, ["F1"], np.ones((len(when), 1)), when[:6] + 0.5,
                                  {"trust": 0.4, "drift": 0.3, "walls": True, "magnetic": 0.3}, magnetic=where)[0]
     before = run()
     t.magnetic[t.magnetic[:, 0] > when[5] + 0.5, 1:] += 50

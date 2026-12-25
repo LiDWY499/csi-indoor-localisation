@@ -110,7 +110,7 @@ def read_walk(folder: Path, building: str, floor: str = "", need_waypoints: bool
         motion = motion[np.argsort(motion[:, 0], kind="stable")]
         weight = np.median(np.linalg.norm(motion[:, 1:4], axis=1))
         if not 7 < weight < 13:
-            raise ValueError(f"{path}: the typical acceleration is {weight:.1f}. It must be in m/s² with gravity included, which gives about 9.8")
+            raise ValueError(f"{path}: the typical acceleration is {weight:.1f}. It must be in metres per second squared with gravity included, which gives about 9.8")
     if need_waypoints and not (folder / "waypoints.csv").exists():
         raise ValueError(f"{folder}: waypoints.csv is missing")
     if need_waypoints:
@@ -215,7 +215,7 @@ def read_building(data: Path, name: str = None) -> Tuple[str, List[Trace], Dict,
 # ---------------------------------------------------------------- check
 
 def report(name: str, traces: List[Trace], plans: Dict, notes: List[str]) -> List[str]:
-    from mall_positioning import WalkableMap, gait_of_walks, learn_gait
+    from walking_filter import WalkableMap, gait_of_walks, learn_gait
     copies = [t for t in traces if t.copy_of]
     traces = [t for t in traces if not t.copy_of]
     lines = [f"Building {name}: {len(traces)} walks on {len({t.floor for t in traces})} floors, {sum(t.waypoints[-1, 0] for t in traces) / 60:.0f} minutes"]
@@ -345,6 +345,7 @@ def in_words(rows: List[Dict], model: str, traces: List[Trace]) -> List[str]:
 
 def learn(name: str, traces: List[Trace], plans: Dict, jobs: int = -1, seed: int = 0) -> Dict:
     import mall_positioning as mp
+    import walking_filter as wf
     traces = [t for t in traces if not t.copy_of and t.scans]
     if len(traces) < 10:
         raise SystemExit(f"Too few walks to learn from: {len(traces)}, and 10 are needed.")
@@ -354,23 +355,23 @@ def learn(name: str, traces: List[Trace], plans: Dict, jobs: int = -1, seed: int
     floors = sorted({t.floor for t in traces})
     maps = usable_maps(plans, name, floors, traces)
     # Choose with some walks set aside, then learn from all of them.
-    vocab, gait, magnetic = mp.build_vocab(traces, tr, 3), mp.learn_gait(traces, tr), mp.MagneticMap(traces, tr)
+    vocab, gait, magnetic = mp.build_vocab(traces, tr, 3), wf.learn_gait(traces, tr), wf.MagneticMap(traces, tr)
     if not vocab:
         raise SystemExit("No access point or beacon was heard in three or more walks, so there is nothing to learn from.")
     scans = lambda ids, views, names=vocab, marked_only=False: mp.Scans(traces, ids, names, floors, views=views, marked_only=marked_only)
     predict, choice = mp.fit("knn", scans(tr, (None, 0), marked_only=True), scans(va, (None, 0), marked_only=True), len(floors), seed, argparse.Namespace(jobs=jobs))
     cases = [(s, predict(s)) for s in (scans(va, (None,)), scans(va, (mp.LIMIT,)))]
     typical = mp.usual_errors(cases[0], cases[1], cases[1])
-    setting = mp.tune_filter([mp.walk_by_walk(traces, va, *c, typical) for c in cases], jobs, maps, floors, gait, magnetic)
+    setting = wf.tune_filter([mp.walk_by_walk(traces, va, *c, typical) for c in cases], jobs, maps, floors, gait, magnetic)
     names = mp.build_vocab(traces, everyone, 3)
     survey = scans(everyone, (None, 0), names, True)
     survey.walk, survey.time = np.zeros(len(survey), dtype=int), np.zeros(len(survey))      # the model does not need to know who walked when
     return {"format": MODEL_FORMAT, "building": name, "floors": floors, "maps": maps, "k": choice["k"], "typical": typical, "filter": setting.get("+walk+magnetic", setting["+walk"]),
-            "gait": mp.learn_gait(traces, everyone), "magnetic": mp.MagneticMap(traces, everyone), "vocab": names, "survey": survey, "walks": len(traces)}
+            "gait": wf.learn_gait(traces, everyone), "magnetic": wf.MagneticMap(traces, everyone), "vocab": names, "survey": survey, "walks": len(traces)}
 
 
 def usable_maps(plans, name, floors, traces) -> Dict:
-    from mall_positioning import WalkableMap
+    from walking_filter import WalkableMap
     maps = {f: WalkableMap(plans[name, f]) for f in floors}
     for f in floors:
         if maps[f].allows(np.concatenate([t.waypoints[:, 1:] for t in traces if t.floor == f])).mean() < 0.8:
@@ -382,6 +383,7 @@ def usable_maps(plans, name, floors, traces) -> Dict:
 # Time, floor and position every `every` seconds. Each position uses only what the phone had received by then.
 def follow(model: Dict, walk: Trace, every: float = 1.0) -> List[Tuple[float, str, float, float]]:
     import mall_positioning as mp
+    import walking_filter as wf
     floors, walk.floor = model["floors"], model["floors"][0]      # a placeholder; the floor is worked out from the signals
     survey = model["survey"]
     scans = mp.Scans([walk], [0], model["vocab"], floors)
@@ -389,7 +391,7 @@ def follow(model: Dict, walk: Trace, every: float = 1.0) -> List[Tuple[float, st
         return []
     xy, _, prob = mp.fit_knn(survey, survey, len(floors), 0, None, ks=model["k"])[0](scans)
     ask = np.arange(0, max(walk.waypoints[-1, 0], scans.time[-1]) + every, every)
-    est, floor = mp.follow_walk(walk, scans.time, xy, np.asarray(model["typical"])[scans.kind], model["maps"], floors, prob, ask, model["filter"], scans.no_wifi, model["gait"], magnetic=model["magnetic"])
+    est, floor = wf.follow_walk(walk, scans.time, xy, np.asarray(model["typical"])[scans.kind], model["maps"], floors, prob, ask, model["filter"], scans.no_wifi, model["gait"], magnetic=model["magnetic"])
     return [(float(t), floors[f], float(x), float(y)) for t, f, (x, y) in zip(ask, floor, est) if np.isfinite(x)]
 
 

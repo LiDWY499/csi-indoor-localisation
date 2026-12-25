@@ -21,7 +21,7 @@ indoorpos = "indoorpos:main"
 [tool.setuptools]
 package-dir = { "" = "src" }
 py-modules = [
-    "indoorpos", "simulate_building", "mall_data", "mall_positioning", "mall_navigation", "mall_studies", "mloc_benchmark",
+    "indoorpos", "simulate_building", "mall_data", "mall_positioning", "walking_filter", "mall_navigation", "mall_studies", "mloc_benchmark",
     "csi_common", "csi_training", "matched_benchmark", "transformer_csi_tuned",
     "cnn_csi_windowed", "tcn_csi_windowed", "classical_csi_baselines_windowed",
 ]

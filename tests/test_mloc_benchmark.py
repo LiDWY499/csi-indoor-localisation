@@ -196,3 +196,41 @@ def test_a_mall_property_that_decides_the_error_stands_out():
     assert "-0.9" in beacon_line or "-1.00" in beacon_line
     assert "the rest held fixed | -0.9" in text or "the rest held fixed | -1.00" in text
     assert mloc.typical([1, 2, 3, 4, 5, 6]).startswith("3.50 [") and mloc.signed_rank([-1, -2, -3, -4, -5, -6]) == "0.03"
+
+
+def test_a_problem_in_one_mall_does_not_end_the_run(tmp_path, monkeypatch, capsys):
+    # The first mall has magnetic readings and the second has none. The directions fail in the second.
+    turned = [f"{line.split(chr(9))[0]}\tTYPE_MAGNETIC_FIELD\t{20 + k % 40}\t5\t-40\t3" for k, line in enumerate(raw_walk(0).split("\n")) if "TYPE_ROTATION_VECTOR" in line]
+    with zipfile.ZipFile(tmp_path / "x.zip", "w") as z:
+        for mall in ("a", "b"):
+            for k in range(24):
+                start = int(raw_walk(k).split("startTime:")[1].split("\n")[0]) - int(raw_walk(0).split("startTime:")[1].split("\n")[0])
+                extra = "\n".join(str(int(line.split("\t")[0]) + start) + line[line.index("\t"):] for line in turned) if mall == "a" else ""
+                z.writestr(f"{mall}/F1/path_data_files/{k}.txt", raw_walk(k) + "\n" + extra)
+    real = mloc.test_directions
+    monkeypatch.setattr(mloc, "test_directions", lambda traces, plans, site, *rest: real(traces, plans, site, *rest) if site == "a" else 1 / 0)
+    out = tmp_path / "o"
+    command = ["--data", str(tmp_path / "x.zip"), "--out-dir", str(out), "--jobs", "1"]
+    mloc.main(["run", *command, "--models", "knn", "--cpu", "--keep-cache"])
+    assert not list(out.glob("malls/*/error.txt")) and "the summary so far could not be made" not in capsys.readouterr().out
+    methods = lambda mall: {f.stem.rsplit("_", 1)[1] for f in (out / "malls" / mall / "predictions").glob("scores_new-walk_*.npy")}
+    assert "knn+walk+magnetic" in methods("a") and "knn+walk+magnetic" not in methods("b")
+    text = (out / "summary.md").read_text(encoding="utf-8")
+    assert "| new-walk | knn+walk+magnetic | 2 |" in text and "| new-walk | knn+walk | 2 |" in text
+    assert "directions not finished (ZeroDivisionError" in " ".join(json.loads((out / "malls" / "b" / "done.json").read_text())["notes"])
+    kept = sorted((out / "cache").iterdir())
+    mloc.main(["explain", *command, "--method", "knn+walk+magnetic"])
+    assert len(kept) == 2 and sorted((out / "cache").iterdir()) == kept
+
+
+def test_worker_processes_do_not_load_pytorch():
+    from joblib import Parallel, delayed
+
+    import walking_filter as wf
+    traces, maps = [make_walk(k) for k in range(12)], {"F1": wf.WalkableMap(make_plan())}
+    signals = [(np.array([1.0, 9.0]), t.position(np.array([1.0, 9.0])), np.full(2, 5.0), np.ones((2, 1)), np.zeros(2, dtype=bool)) for t in traces]
+    cases = [[(i, t, s) for i, (t, s) in enumerate(zip(traces, signals))]]
+    error = wf.compare_settings(cases, wf.SETTINGS[:2], 2, maps, ["F1"], wf.USUAL_GAIT, 0, None)
+    assert error.shape == (2,) and (error > 0).all()
+    loaded = Parallel(n_jobs=2, max_nbytes=None)(delayed(eval)("('walking_filter' in __import__('sys').modules, 'torch' in __import__('sys').modules)") for _ in range(4))
+    assert (True, False) in loaded and not any(torch for _, torch in loaded)
