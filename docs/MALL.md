@@ -4,7 +4,7 @@ The long-term goal is an indoor "GPS" that guides people around a shopping mall.
 
 ## Summary
 
-- **CSI fingerprints do not suit this goal.** They mark a spot, not an area. Models recognised the same spot minutes later 88 % of the time and failed half a metre away, and fingerprints 3 cm apart were already mostly unrelated. Most phones do not give apps CSI anyway.
+- **CSI fingerprints do not suit this goal.** They mark a spot, not an area. Models recognised a spot 88 % of the time later in the same recording and failed half a metre away, and fingerprints 3 cm apart were already mostly unrelated. Most phones do not give apps CSI anyway.
 - **Ordinary phone signals do.** In two real malls, Wi-Fi and Bluetooth strength with step tracking placed held-out walks to 5.3 m (median) and the right floor 99 % of the time.
 - **The directions were right 85 % of the time** on held-out walks, and 98 % when the position was within 3 m.
 - **It holds up in 36 malls.** In a typical mall the median error on new walks was 4.1 m, with the right floor 99.7 % of the time. More Bluetooth beacons meant lower errors.
@@ -199,7 +199,7 @@ A CSI fingerprint identifies a spot, not an area. Two public datasets show it, a
 
 Each of 180 corridor locations has a reference recording of about five minutes. The dataset's test recordings were made a few minutes later, a median of 0.5 from the reference points in the dataset's coordinates. If those are metres, that is half a metre, nearly as far as the next reference point (0.6). All models were trained on the reference recordings and given two tests:
 
-- **Same spot:** 300 packets from the last tenth of each reference recording. Training used the first 80 %.
+- **Same spot:** 300 packets from the last tenth of each reference recording. Training used the first 80 %. The receiver, a Raspberry Pi, did not move in between.
 - **Moved:** the dataset's test recordings, scored against where each test point really was.
 
 | Model | Same spot: right location | Moved: right location | Moved: mean error |
@@ -211,7 +211,7 @@ Each of 180 corridor locations has a reference recording of about five minutes. 
 | One fixed answer | – | – | 23.2 |
 | Random guess | 0.6 % | 0.6 % | 31.3 |
 
-At the same spot the fingerprint lasts for minutes. Half a metre away nothing is left of it: k-NN's answers were at the right access point 23 % of the time, where chance is about 20 %.
+While the receiver stays in place, the fingerprint lasts for the few minutes of a recording. Whether it would return to the same fingerprint after leaving was not tested. Half a metre away nothing is left of it: k-NN's answers were at the right access point 23 % of the time, where chance is about 20 %.
 
 An earlier version of this page blamed the minutes between the recordings. That was wrong. The test points had moved.
 

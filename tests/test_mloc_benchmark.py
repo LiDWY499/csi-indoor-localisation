@@ -8,8 +8,10 @@ import pytest
 pytest.importorskip("torch")
 
 import mall_data as md  # noqa: E402
+import mall_positioning as mp  # noqa: E402
+import mall_studies as studies  # noqa: E402
 import mloc_benchmark as mloc  # noqa: E402
-from test_mall import make_walk, square  # noqa: E402
+from test_mall import make_plan, make_walk, square  # noqa: E402
 
 PHONES = {"A": ("BMI160 Accelerometer", "BMI160 Gyroscope", "AK09911 Magnetometer"), "B": ("lsm6dsm", "lsm6dsm gyro", "akm09918")}
 
@@ -78,7 +80,9 @@ def test_malls_run_resume_and_combine(tmp_path, capsys):
     assert json.loads((out / "malls" / "noplan" / "done.json").read_text())["walks"] == 22      # none lost in the second mall
     text = (out / "summary.md").read_text(encoding="utf-8")
     assert "2 malls finished" in text and "| lsm6dsm / lsm6dsm gyro / akm09918 | 1 | 12 |" in text
-    assert "| New phone - usual phones | 1 |" in text and "| Limited Wi-Fi: beacons used - ignored | 2 |" in text
+    assert "| New phone - usual phone | 1 |" in text and "| new-walk, beacons only - all Wi-Fi | 2 |" in text
+    assert "| beacons 0 %, Wi-Fi every 30 s | 2 |" in text and "| new-walk: random place |" in text
+    assert (out / "malls" / "noplan" / "models" / "noplan_new-walk_signal.pt").exists()
 
     before = {p: p.stat().st_mtime_ns for p in out.glob("malls/*/done.json")}
     (out / "malls" / "noplan" / "done.json").unlink()                        # as if it had been interrupted
@@ -150,3 +154,45 @@ def test_inventory_survives_a_malformed_recording(tmp_path, capsys):
     mloc.main(["inventory", "--data", str(tmp_path / "x.zip"), "--out-dir", str(tmp_path / "o"), "--jobs", "1"])
     log = capsys.readouterr().out
     assert "1 text files are not where recordings are expected" in log and "6 walks, 1 kinds of phone, 1 recordings that cannot be used" in log
+
+
+def test_studies_hide_what_they_say(tmp_path, monkeypatch):
+    # Half of the walks were made in one session and half a day later.
+    traces = [make_walk(k) for k in range(40)]
+    for k, t in enumerate(traces):
+        t.start = 60.0 * k + (86400 if k >= 20 else 0)
+    plans = {("site1", "F1"): make_plan()}
+    monkeypatch.setattr(mp, "load_mall", lambda *a: (traces, plans))
+    mp.run(mp.build_argparser().parse_args(["--out-dir", str(tmp_path), "--sites", "site1", "--splits", "new-walk", "--models", "knn", "--jobs", "1", "--bootstrap", "50", "--cpu"]))
+    choices = json.loads((tmp_path / "choices.json").read_text(encoding="utf-8"))
+    study = studies.Study(traces, plans, "site1", 0, choices, jobs=1)
+    for i in study.test:                                                     # the other session is never hidden, and this one always is
+        assert [study.train[j] for j in np.flatnonzero(study.same_session(i))] == [j for j in study.train if (j >= 20) == (i >= 20)]
+    beacons = lambda vocab: sum(a.startswith("beacon:") for a in vocab)
+    assert [beacons(study.with_beacons(s)) for s in (1, 0.5, 0)] == [6, 3, 0] and beacons(study.vocab) == 6 and len(study.with_beacons(0)) == len(study.vocab) - 6
+
+    seen, original = [], studies.one_walk
+    monkeypatch.setattr(studies, "one_walk", lambda i, t, signals, training, *rest: seen.append((i, [s.name for s in training])) or original(i, t, signals, training, *rest))
+    tables = studies.run_studies(traces, plans, "site1", tmp_path, 0, 1)
+    others = [names for (i, names), kind in zip(seen, ["other times", "control", "all"] * len(study.test)) if kind == "other times"]
+    assert all({int(n[4:]) >= 20 for n in names} == {i < 20} for i, names in zip(study.test, others))
+    asked = sum(len(traces[i].waypoints) for i in study.test)
+    assert len(tables["floor centre"]) == asked and np.mean(tables["floor centre"][:, 1]) > 8
+    assert np.allclose(tables["other times: all"][:, 1], tables["beacons 100 %, all Wi-Fi"][:, 1])      # hiding nothing changes nothing
+    assert set(json.loads((tmp_path / "studies" / "names.json").read_text())) == set(tables)
+    text = "\n".join(mloc.study_lines({"site1": tables}))
+    assert "| survey 25 % | 1 |" in text and "| Covered | 1 | 100% |" in text
+
+
+def test_a_mall_property_that_decides_the_error_stands_out():
+    rng, malls, info = np.random.default_rng(0), {}, {}
+    for k in range(24):
+        beacons = k + 1.0
+        error = np.abs(rng.normal(30 / beacons, 0.1, 60))
+        malls[str(k)] = {("new-walk", "m"): np.column_stack([np.arange(60), error])}
+        info[str(k)] = {"beacons_heard_per_scan": beacons, **{key: rng.random() for key in ("access_points_per_scan", "wifi_scans_per_minute", "walkable_square_metres", "metres_walked_per_100_square_metres", "walks_per_floor", "floors")}}
+    text = "\n".join(mloc.mall_lines(info, malls, "m"))
+    beacon_line = next(line for line in text.split("\n") if line.startswith("| Beacons per scan |"))
+    assert "-0.9" in beacon_line or "-1.00" in beacon_line
+    assert "the rest held fixed | -0.9" in text or "the rest held fixed | -1.00" in text
+    assert mloc.typical([1, 2, 3, 4, 5, 6]).startswith("3.50 [") and mloc.signed_rank([-1, -2, -3, -4, -5, -6]) == "0.03"

@@ -19,6 +19,7 @@ import numpy as np
 from scipy.ndimage import distance_transform_edt, label
 from scipy.sparse import csr_matrix
 from scipy.sparse.csgraph import dijkstra
+from scipy.spatial import cKDTree
 
 from csi_common import ensure_dir
 from mall_data import FloorPlan, load_mall
@@ -38,7 +39,7 @@ class FloorGraph:
         self.free = parts == np.bincount(parts[parts > 0]).argmax()      # the main connected area
         self.index = np.full(self.free.shape, -1)
         self.index[self.free] = np.arange(self.free.sum())
-        self.points = (np.argwhere(self.free) + 0.5) * self.cell
+        self.points = area.low + (np.argwhere(self.free) + 0.5) * self.cell
         clear = distance_transform_edt(self.free) * self.cell
         cost = 1 + 2 * np.exp(-clear / 0.8)
         rows, cols, weights = [], [], []
@@ -161,56 +162,72 @@ def directions(legs, shop: str) -> List[str]:
 
 # ---------------------------------------------------------------- does positioning error spoil the directions?
 
-# From each test waypoint, head for shops on the same floor. Compare the first metres of the route from the
-# true position with the route a user would be shown from the estimated position.
+# From each test waypoint, head for shops on the same floor. Compare the first 8 m of the route from the true
+# position with the first 8 m of the route a user would be shown from the estimated position. Routes under about
+# 20 m are skipped. `tables` holds score tables of mall_positioning.py. Returns, for each, one row per route: walk,
+# position error, right floor?, and the angle between the two directions in degrees.
+def compare_directions(traces, plans, site: str, tables: Dict[str, np.ndarray], shops: int = 5, seed: int = 0) -> Dict[str, np.ndarray]:
+    mall, rng, rows = Mall(plans, site), np.random.default_rng(seed), {name: [] for name in tables}
+    named = {f: [rings for places in mall.shops.values() for g, rings in places if g == f] for f in mall.floors}
+    for f, graph in mall.floors.items():
+        tree = cKDTree(graph.points)
+        here = {name: r[[traces[int(w)].floor == f for w in r[:, 0]]] for name, r in tables.items()}
+        if not named[f] or not any(len(r) for r in here.values()):
+            continue
+        truth = {name: tree.query(np.array([traces[int(x[0])].position(x[5]) for x in r]).reshape(-1, 2))[1] for name, r in here.items()}
+        shown = {name: tree.query(r[:, 3:5])[1] for name, r in here.items()}
+        for k in rng.permutation(len(named[f]))[:shops]:
+            _, onward = graph.distances(graph.beside(named[f][k]))
+            known: Dict[int, Tuple[int, np.ndarray]] = {}
+
+            def start_of(cell: int) -> Tuple[int, np.ndarray]:      # cells left (at most 40, 20 m) and the first 8 m
+                if cell not in known:
+                    cells = [cell]
+                    while onward[cells[-1]] >= 0 and len(cells) < 40:
+                        cells.append(onward[cells[-1]])
+                    known[cell] = len(cells), graph.points[cells[min(len(cells) - 1, int(8 / graph.cell))]] - graph.points[cell]
+                return known[cell]
+
+            for name, r in here.items():
+                for x, a, b in zip(r, truth[name], shown[name]):
+                    (left, u), (_, v) = start_of(int(a)), start_of(int(b))
+                    if left >= 20 / graph.cell:
+                        angle = np.degrees(np.arccos(np.clip(u @ v / max(np.linalg.norm(u) * np.linalg.norm(v), 1e-9), -1, 1)))
+                        rows[name].append((x[0], x[1], x[2], angle))
+    return {name: np.array(r, dtype=float).reshape(-1, 4) for name, r in rows.items()}
+
+
+# How often a direction is within 45 degrees of the right one, with intervals from resampling walks.
+def direction_summary(rows: np.ndarray) -> Dict:
+    from matched_benchmark import PointBootstrap
+    on = rows[rows[:, 2] == 1]
+    if not len(on):
+        raise ValueError("no named shops to walk to")
+    boot = PointBootstrap(np.unique(on[:, 0], return_inverse=True)[1], 2000)
+    right = on[:, 3] < 45
+    near = {f"position error {a}-{b} m": round(float(right[(on[:, 1] >= a) & (on[:, 1] < b)].mean()), 3) for a, b in ((0, 3), (3, 6), (6, 10), (10, 1000)) if ((on[:, 1] >= a) & (on[:, 1] < b)).any()}
+    return {"walks": int(len(np.unique(on[:, 0]))), "directions_checked": len(on), "right_direction": boot.interval(right.astype(float)),
+            "opposite_direction": boot.interval((on[:, 3] > 135).astype(float)), "right_direction_by_error": near,
+            "right_direction_counting_wrong_floors_as_wrong": float(right.sum() / len(rows))}
+
+
 def evaluate(args) -> None:
     from mall_positioning import WALK_IDS
-    from matched_benchmark import PointBootstrap
-    wrong_floor = 0
     traces, plans = load_mall(None, Path(args.cache))
-    rng = np.random.default_rng(0)
-    rows = []
     config = Path(args.results) / "config.json"
     order = json.loads(config.read_text(encoding="utf-8"))["sites"] if config.exists() else ["site1", "site2"]
+    scores, rows = np.load(Path(args.results) / "predictions" / f"scores_{args.split}_{args.method}.npy"), []
     for site in args.sites:
-        mall, local = Mall(plans, site), [t for t in traces if t.site == site]
-        scores = np.load(Path(args.results) / "predictions" / f"scores_{args.split}_{args.method}.npy")
-        scores = scores[scores[:, 0] // WALK_IDS == order.index(site)]
-        named = {f: [(n, rings) for n, places in mall.shops.items() for g, rings in places if g == f] for f in mall.floors}
-        for f, graph in mall.floors.items():
-            here = [r for r in scores if local[int(r[0]) % WALK_IDS].floor == f]
-            if not here or not named[f]:
-                continue
-            for k in rng.permutation(len(named[f]))[:args.shops]:
-                cost, onward = graph.distances(graph.beside(named[f][k][1]))
-                for r in here:
-                    t = local[int(r[0]) % WALK_IDS]
-                    true, shown = graph.nearest(t.position(r[5])), graph.nearest(r[3:5])
-                    a, b = graph.path(true, onward), graph.path(shown, onward)
-                    if len(a) < 2 / graph.cell * 10:      # skip arrivals (under about 20 m)
-                        continue
-                    if not r[2]:
-                        wrong_floor += 1
-                        continue
-                    ahead = lambda p: p[min(len(p) - 1, int(8 / graph.cell))] - p[0]
-                    u, v = ahead(a), ahead(b)
-                    angle = np.degrees(np.arccos(np.clip(u @ v / max(np.linalg.norm(u) * np.linalg.norm(v), 1e-9), -1, 1)))
-                    rows.append((r[0], angle < 45, angle > 135, r[1]))
-    if not rows:
-        raise ValueError("no named shops to walk to")
-    rows = np.array(rows, dtype=float)
-    boot = PointBootstrap(np.unique(rows[:, 0], return_inverse=True)[1], 2000)
-    right, back = boot.interval(rows[:, 1]), boot.interval(rows[:, 2])
-    near = {f"position error {a}-{b} m": round(float(rows[(rows[:, 3] >= a) & (rows[:, 3] < b), 1].mean()), 3) for a, b in ((0, 3), (3, 6), (6, 10), (10, 1000)) if ((rows[:, 3] >= a) & (rows[:, 3] < b)).any()}
-    result = {"split": args.split, "method": args.method, "walks": int(len(np.unique(rows[:, 0]))), "directions_checked": len(rows),
-              "right_direction": right, "opposite_direction": back, "right_direction_by_error": near,
-              "right_direction_counting_wrong_floors_as_wrong": float(rows[:, 1].sum() / (len(rows) + wrong_floor))}
+        mine = scores[scores[:, 0] // WALK_IDS == order.index(site)].copy()
+        mine[:, 0] %= WALK_IDS
+        r = compare_directions([t for t in traces if t.site == site], plans, site, {"": mine}, args.shops)[""]
+        r[:, 0] += WALK_IDS * order.index(site)
+        rows.append(r)
+    result = {"split": args.split, "method": args.method, **direction_summary(np.concatenate(rows))}
     print(json.dumps(result, indent=2))
-    ensure_dir(Path(args.results))
     (Path(args.results) / f"navigation_{args.split}_{args.method}.json").write_text(json.dumps(result, indent=2), encoding="utf-8")
 
 
-# Floor plans of one mall and the longest test walks on each floor, with the filter's position twice a second.
 def write_demo(args) -> None:
     from mall_positioning import MagneticMap, WalkableMap, follow_walk, split_walks
     traces, plans = load_mall(None, Path(args.cache))

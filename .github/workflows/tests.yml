@@ -20,8 +20,6 @@ jobs:
           - { os: windows-latest, python: "3.13" }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
-    env:
-      PYTHONUTF8: "1"
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -33,3 +31,5 @@ jobs:
       - run: python -m pip install ".[test]"
       - run: indoorpos try --out try
       - run: python -m pytest tests
+        env:
+          PYTHONUTF8: "1"

@@ -52,9 +52,13 @@ class Trace:
 
 
 # What the phone knew at each moment: every Wi-Fi scan with the beacons heard just before it, and beacons
-# alone where Wi-Fi is missing. `wifi_limit` keeps only the first Wi-Fi scans, as phones that limit scanning do.
-def build_scans(trace: Trace, wifi_limit: int = None) -> List[Tuple[float, List[str], np.ndarray, np.ndarray]]:
-    wifi = trace.wifi if wifi_limit is None else trace.wifi[:wifi_limit]
+# alone where Wi-Fi is missing. To act like a phone that limits scanning, `wifi_limit` keeps only the first Wi-Fi
+# scans, and `wifi_gap` leaves at least that many seconds between two.
+def build_scans(trace: Trace, wifi_limit: int = None, wifi_gap: float = 0.0) -> List[Tuple[float, List[str], np.ndarray, np.ndarray]]:
+    wifi = []
+    for scan in trace.wifi if wifi_limit is None else trace.wifi[:wifi_limit]:
+        if not wifi or scan[0] - wifi[-1][0] >= wifi_gap:
+            wifi.append(scan)
     when, ident, rssi = trace.beacons
 
     def heard(t):
@@ -146,7 +150,7 @@ def read_trace(path: Path) -> Trace:
         return parse_trace(f, path.parts[-4], path.parts[-3], path.stem)
 
 
-def parse_trace(lines: Iterable[str], site: str, floor: str, name: str) -> Trace:
+def parse_trace(lines: Iterable[str], site: str, floor: str, name: str, need_waypoints: bool = True) -> Trace:
     way, acc, rot, mag, wifi, beacons, header = [], [], [], [], defaultdict(list), [], []
     for line in lines:
         if line[0] == "#":
@@ -172,22 +176,27 @@ def parse_trace(lines: Iterable[str], site: str, floor: str, name: str) -> Trace
                 way.append((int(a[0]), float(a[2]), float(a[3])))
         except (ValueError, IndexError):      # a few lines are cut short
             continue
-    if len(way) < 2:
+    if len(way) < 2 and need_waypoints:
         raise ValueError(f"{site}/{floor}/{name}: fewer than two waypoints")
+    if len(way) < 2:                              # a recording to locate: only its duration is known
+        times = [r[0] for r in acc + rot + beacons] + list(wifi)
+        if not times:
+            raise ValueError(f"{name}: no signals or motion readings found")
+        way = [(min(times), 0.0, 0.0), (max(times), 0.0, 0.0)]
     way = np.array(sorted(way), dtype=float)
     start = way[0, 0]
     rel = lambda rows: (np.array(rows, dtype=float).reshape(-1, 4) - [start, 0, 0, 0]) / [1000, 1, 1, 1]
     way[:, 0] = (way[:, 0] - start) / 1000
     scans = [((t - start) / 1000, seen) for t, seen in sorted(wifi.items())]
-    return make_trace(site, floor, name, phone_of(header), start / 1000, way, rel(acc), rel(rot), rel(mag), scans,
+    return make_trace(site, floor, name, phone_of(header), start / 1000, local_day(start / 1000), way, rel(acc), rel(rot), rel(mag), scans,
                       [((t - start) / 1000, b, rssi) for t, b, rssi in sorted(beacons)])
 
 
-# Put one recording together. All times are seconds from `start`, which is Unix time. `wifi` lists each scan with its
+# Put one recording together. All times are seconds from `start`, which is Unix time. `day` may be unknown (""). `wifi` lists each scan with its
 # (access point, RSSI, age) readings, and `beacons` lists (time, beacon, RSSI) in order of time.
-def make_trace(site: str, floor: str, name: str, phone: str, start: float, way: np.ndarray, acc: np.ndarray, rot: np.ndarray, mag: np.ndarray,
+def make_trace(site: str, floor: str, name: str, phone: str, start: float, day: str, way: np.ndarray, acc: np.ndarray, rot: np.ndarray, mag: np.ndarray,
                wifi: List[Tuple[float, List[Tuple[str, float, float]]]], beacons: List[Tuple[float, str, float]]) -> Trace:
-    trace = Trace(site, floor, name, phone, local_day(start), start, way, steps=find_steps(acc, rot), magnetic=magnetic_strength(mag, rot))
+    trace = Trace(site, floor, name, phone, day, start, way, steps=find_steps(acc, rot), magnetic=magnetic_strength(mag, rot))
     trace.beacon_names = sorted({b[1] for b in beacons})
     code = {b: k for k, b in enumerate(trace.beacon_names)}
     trace.beacons = (np.array([b[0] for b in beacons], dtype=float), np.array([code[b[1]] for b in beacons], dtype=np.int32), np.array([b[2] for b in beacons], dtype=float))

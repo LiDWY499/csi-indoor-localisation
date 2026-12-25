@@ -161,7 +161,7 @@ def test_benchmark_runs_every_model(tmp_path, monkeypatch):
     everything = mp.run(args)
     rows = {r["method"]: r for r in everything if r["split"] == "new-walk"}
     assert set(rows) == {m + s for m in mp.MODELS for s in ("", "+walk")}
-    assert {r["split"] for r in everything} == {"new-walk", "new-walk, limited Wi-Fi", "the same, beacons ignored"}
+    assert {r["split"] for r in everything} == {"new-walk", "new-walk, Wi-Fi every 30 s", "new-walk, beacons only", "new-walk, four Wi-Fi scans"}
     assert rows["knn"]["floor_accuracy"] == 1.0 and rows["knn"]["median_m"] < 5
     assert rows["signal"]["median_m"] < 9                                    # guessing the middle gives about 9 m
 
@@ -252,7 +252,7 @@ def test_a_mall_without_wifi_is_still_tested(tmp_path, monkeypatch):
         t.wifi = []
         t.scans = md.build_scans(t)
     rows, _ = run_benchmark(monkeypatch, tmp_path, traces, ["new-walk"])
-    assert rows["new-walk", "knn"]["median_m"] < 6 and ("the same, beacons ignored", "knn") not in rows
+    assert rows["new-walk", "knn"]["median_m"] < 6 and rows["new-walk, beacons only", "knn"]["median_m"] < 6
 
 
 def test_unnamed_recordings_take_no_part_in_the_phone_test():
@@ -351,7 +351,7 @@ def test_benchmark_adds_the_magnetic_field_without_changing_the_rest(tmp_path, m
     plain, choices = run_benchmark(monkeypatch, tmp_path / "a", [make_walk(k) for k in range(40)], ["new-walk"])
     traces = [add_magnetic(make_walk(k)) for k in range(40)]
     rows, with_field = run_benchmark(monkeypatch, tmp_path / "b", traces, ["new-walk"])
-    assert set(rows) - set(plain) == {(s, "knn+walk+magnetic") for s in ("new-walk", "new-walk, limited Wi-Fi", "the same, beacons ignored")}
+    assert set(rows) - set(plain) == {(s, "knn+walk+magnetic") for s in ("new-walk", "new-walk, Wi-Fi every 30 s", "new-walk, beacons only", "new-walk, four Wi-Fi scans")}
     assert all(rows[k] == plain[k] for k in plain)
     assert with_field["site1/new-walk/knn"]["filter"]["+walk"] == choices["site1/new-walk/knn"]["filter"]["+walk"]
     for i in mp.split_walks(traces, "new-walk", 0)[2]:                       # spoil the field in the test walks only
@@ -359,3 +359,13 @@ def test_benchmark_adds_the_magnetic_field_without_changing_the_rest(tmp_path, m
     spoiled, same = run_benchmark(monkeypatch, tmp_path / "c", traces, ["new-walk"])
     assert same == with_field
     assert spoiled["new-walk", "knn+walk+magnetic"] != rows["new-walk", "knn+walk+magnetic"]
+
+
+def test_a_recording_without_waypoints_can_be_read(tmp_path):
+    write_raw(tmp_path)
+    path, = tmp_path.glob("data/site1/F1/path_data_files/*.txt")
+    lines = [line for line in path.read_text().splitlines() if "WAYPOINT" not in line]
+    with pytest.raises(ValueError, match="fewer than two waypoints"):
+        md.parse_trace(lines, "site1", "F1", "x")
+    t = md.parse_trace(lines, "site1", "", "x", need_waypoints=False)
+    assert t.waypoints[-1, 0] == pytest.approx(20, abs=0.1) and len(t.wifi) == 1 and len(t.steps) > 30
