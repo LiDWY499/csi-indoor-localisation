@@ -1,0 +1,110 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Mall navigator</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Figtree:wght@400;600;800&display=swap">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#fff,#11131a);--ink:light-dark(#14161f,#f2f3f7);--soft:light-dark(#5b6072,#a9aec0);--lead:light-dark(#1b3fd6,#2b4fe6);--walk:light-dark(#fff,#262a38);--shop:light-dark(#f6dfcf,#4a3b36);--plain:light-dark(#e9e6e3,#1b1e29);--edge:light-dark(#dcb99f,#6d574e);--way:light-dark(#1b3fd6,#86a0ff);--goal:#e5344a;--true:light-dark(#14161f,#fff);--line:light-dark(#d9dbe3,#343847)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 Figtree,system-ui,sans-serif;overflow-x:clip}
+.top{background:var(--lead);color:#fff;padding:20px max(4vw,16px);display:flex;flex-wrap:wrap;gap:12px 40px;align-items:center;min-height:132px}
+#say{font-size:clamp(26px,4.6vw,42px);font-weight:800;line-height:1.08;margin:0;flex:1 1 320px}
+#then{margin:6px 0 0;font-size:17px;font-weight:400;line-height:1.35}
+.find{flex:0 1 330px;position:relative}
+label{display:block;font-weight:600;margin-bottom:4px}
+input,select,button{font:inherit;min-height:44px;border-radius:8px;border:1px solid var(--line);background:var(--bg);color:var(--ink);padding:0 12px}
+.find input{width:100%;border:0}
+#hits{position:absolute;z-index:3;left:0;right:0;top:100%;margin:4px 0 0;padding:4px;list-style:none;background:var(--bg);color:var(--ink);border-radius:8px;box-shadow:0 8px 28px #0005;max-height:300px;overflow:auto}
+#hits:empty{display:none}#hits button{width:100%;text-align:left;border:0;display:flex;justify-content:space-between;align-items:center;gap:12px}
+#hits button:hover,#hits button:focus{background:var(--plain)}
+button{cursor:pointer;font-weight:600}:focus-visible{outline:3px solid var(--goal);outline-offset:2px}
+#map{display:block;width:100%;height:clamp(340px,58vh,640px);background:var(--plain);touch-action:none}
+.out{fill:var(--walk)}.unit{fill:var(--plain)}.named{fill:var(--shop);stroke:var(--edge);stroke-width:.25;cursor:pointer}.goal{fill:var(--goal)}
+#map text{font-family:Figtree,sans-serif;font-weight:600;fill:var(--ink);text-anchor:middle;pointer-events:none}.move{fill:var(--soft)!important}
+.bar{display:flex;flex-wrap:wrap;gap:10px 14px;align-items:end;padding:14px max(4vw,16px);border-bottom:1px solid var(--line)}
+.bar label{font-size:14px;margin:0 0 2px}.bar .check{display:flex;gap:8px;align-items:center;min-height:44px;font-size:16px;margin:0}.check input{min-height:0;width:20px;height:20px}
+#play{background:var(--lead);color:#fff;border:0;min-width:92px}
+#err{margin-left:auto;text-align:right;line-height:1.2}#err b{font-size:28px;font-weight:800;display:block;font-variant-numeric:tabular-nums}
+.note{padding:22px max(4vw,16px) 36px;max-width:1240px;display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,280px),1fr));gap:18px 40px}
+.note p{margin:0;max-width:66ch}.note a{color:var(--way)}
+@media(max-width:600px){#err{margin-left:0;text-align:left}.top{min-height:0}}
+</style></head><body>
+<header class="top"><div style="flex:1 1 320px"><h1 id="say" aria-live="polite">Loading the mall…</h1><p id="then"></p></div>
+<div class="find"><label for="shop">Take me to</label><input id="shop" type="search" autocomplete="off" placeholder="Search shops, e.g. Nike"><ul id="hits"></ul></div></header>
+<svg id="map" role="img" aria-label="Floor plan with your position and route"></svg>
+<div class="bar"><button id="play">Pause</button>
+<div><label for="walk">Recorded walk</label><select id="walk"></select></div>
+<div><label for="speed">Speed</label><select id="speed"><option value="1">Real time</option><option value="3" selected>3×</option><option value="8">8×</option></select></div>
+<label class="check"><input id="follow" type="checkbox" checked>Follow the dot</label>
+<label class="check"><input id="truth" type="checkbox" checked>Show true position</label>
+<div id="err"><b id="gap">–</b>from the true position</div></div>
+<section class="note"><p><b>The blue dot is an estimate.</b> It uses Wi-Fi, Bluetooth, steps and heading from a phone carried through this mall, plus the floor plan. The ring marks where the person really was.</p>
+<p><b>None of these walks were used for training.</b> They are the longest held-out walks on each floor, not the best ones, and a few go badly wrong. Across all 219 held-out walks in two malls, half the estimates were within 5.1 m. The person was surveying the floor, not going to your shop, so the route is worked out again as they move.</p>
+<p><b>Shop doors are not on the plan.</b> A route ends at the nearest walkable spot beside the shop. Floor plan and recordings: <a href="https://github.com/location-competition/indoor-location-competition-20">Indoor Location Competition 2.0</a> sample data, © 2017–2020 XYZ10, Inc. (MIT licence).</p></section>
+<script>{
+const $=i=>document.getElementById(i),NS='http://www.w3.org/2000/svg',C=.5,LINK={dianti:'lift',zidongfuti:'escalator'},SKIP=/^(kongpu|louti|huoti|dianti|zidongfuti|churukou|shebeijian)$/i;
+let F={},order=[],W=[],walk,time=0,playing=!matchMedia('(prefers-reduced-motion:reduce)').matches,goal=null,fields={},shown=null,last=0,view=null,span=95;
+const el=(n,a={},t)=>{const e=document.createElementNS(NS,n);for(const k in a)e.setAttribute(k,a[k]);if(t!=null)e.textContent=t;return e};
+const path=(r,h)=>'M'+r.map(p=>p[0]+' '+(h-p[1]).toFixed(1)).join('L')+'Z';
+const box=r=>{const x=r.map(p=>p[0]),y=r.map(p=>p[1]);return[Math.min(...x),Math.min(...y),Math.max(...x),Math.max(...y)]};
+const mid=r=>{const b=box(r);return[(b[0]+b[2])/2,(b[1]+b[3])/2]};
+function fill(g,f,ring,v){ // scan-line fill of a polygon on the half-metre grid
+  const b=box(ring);for(let j=Math.max(0,Math.floor(b[1]/C));j<=Math.min(f.ny-1,b[3]/C);j++){const y=(j+.5)*C,xs=[];
+    for(let i=0;i<ring.length;i++){const a=ring[i],c=ring[(i+1)%ring.length];if((a[1]>y)!==(c[1]>y))xs.push(a[0]+(y-a[1])*(c[0]-a[0])/(c[1]-a[1]))}
+    xs.sort((p,q)=>p-q);for(let k=0;k+1<xs.length;k+=2)for(let i=Math.max(0,Math.ceil(xs[k]/C-.5));i<=Math.min(f.nx-1,xs[k+1]/C-.5);i++)g[j*f.nx+i]=v}}
+function grid(f){if(f.free)return;f.nx=Math.ceil(f.w/C)+1;f.ny=Math.ceil(f.h/C)+1;const g=new Uint8Array(f.nx*f.ny);
+  f.outline.forEach(r=>fill(g,f,r,1));f.holes.forEach(r=>fill(g,f,r,0));f.units.forEach(u=>u[1].forEach(r=>fill(g,f,r,0)));
+  let best=[],seen=new Uint8Array(g.length);for(let s=0;s<g.length;s++)if(g[s]&&!seen[s]){const q=[s];seen[s]=1;for(let h=0;h<q.length;h++)for(const d of[1,-1,f.nx,-f.nx,f.nx+1,f.nx-1,1-f.nx,-f.nx-1]){const n=q[h]+d;if(g[n]&&!seen[n]){seen[n]=1;q.push(n)}}if(q.length>best.length)best=q}
+  f.free=new Uint8Array(g.length);best.forEach(c=>f.free[c]=1);
+  f.wall=new Uint8Array(g.length);best.forEach(c=>{let near=0;for(const d of[1,-1,f.nx,-f.nx])for(let k=1;k<=2;k++)if(!f.free[c+d*k])near=Math.max(near,3-k);f.wall[c]=near})}
+const at=(f,p)=>{const i=Math.floor(p[0]/C),j=Math.floor(p[1]/C);let b=-1,bd=1e9;for(let r=0;r<60&&b<0;r+=6)for(let y=j-r-6;y<=j+r+6;y++)for(let x=i-r-6;x<=i+r+6;x++){if(x<0||y<0||x>=f.nx||y>=f.ny)continue;const c=y*f.nx+x,d=(x-i)**2+(y-j)**2;if(f.free[c]&&d<bd){bd=d;b=c}}return b};
+const pos=(f,c)=>[(c%f.nx+.5)*C,(Math.floor(c/f.nx)+.5)*C];
+function spread(f,starts){ // Dijkstra from the goal cells
+  const D=new Float64Array(f.free.length).fill(Infinity),B=new Int32Array(f.free.length).fill(-1),heap=[];
+  const push=(d,c)=>{let i=heap.length;heap.push([d,c]);while(i){const p=(i-1)>>1;if(heap[p][0]<=d)break;heap[i]=heap[p];i=p}heap[i]=[d,c]};
+  const pop=()=>{const top=heap[0],e=heap.pop();if(heap.length){let i=0;for(;;){let k=2*i+1;if(k>=heap.length)break;if(k+1<heap.length&&heap[k+1][0]<heap[k][0])k++;if(heap[k][0]>=e[0])break;heap[i]=heap[k];i=k}heap[i]=e}return top};
+  starts.forEach(([c,d])=>{if(c>=0&&d<D[c]){D[c]=d;push(d,c)}});const n=f.nx,N=[[1,1],[-1,1],[n,1],[-n,1],[n+1,1.414],[n-1,1.414],[1-n,1.414],[-n-1,1.414]];
+  while(heap.length){const[d,c]=pop();if(d>D[c])continue;for(const[o,w]of N){const k=c+o;if(!f.free[k])continue;const v=d+w*C*(1+f.wall[k]*.6);if(v<D[k]){D[k]=v;B[k]=c;push(v,k)}}}return{D,B}}
+function beside(f,rings){const s=new Set();rings.forEach(r=>r.forEach((a,i)=>{const b=r[(i+1)%r.length],n=Math.max(1,Math.ceil(Math.hypot(b[0]-a[0],b[1]-a[1])));for(let k=0;k<n;k++){const x=Math.floor((a[0]+(b[0]-a[0])*k/n)/C),y=Math.floor((a[1]+(b[1]-a[1])*k/n)/C);for(let q=-2;q<=2;q++)for(let p=-2;p<=2;p++){const c=(y+q)*f.nx+x+p;if(f.free[c])s.add(c)}}}));return[...s].map(c=>[c,0])}
+const links=f=>f.links??=f.units.filter(u=>LINK[u[0]]).map(u=>[u[0],mid(u[1][0])]);
+function field(name){ // distance to the shop from every cell of a floor, lifts and escalators included
+  if(!goal)return null;if(fields[name])return fields[name];const f=F[name];grid(f);let starts=[],via={};
+  for(const n of order)for(const u of F[n].units)if(u[0]===goal){if(n===name){starts.push(...beside(f,u[1]));continue}
+    const g=F[n];grid(g);const far=fields['>'+n]??=spread(g,g.units.filter(q=>q[0]===goal).flatMap(q=>beside(g,q[1])));
+    for(const[k,a]of links(f))for(const[m,b]of links(g))if(k===m&&Math.hypot(a[0]-b[0],a[1]-b[1])<3){const d=far.D[at(g,b)]+25,c=at(f,a);if(isFinite(d)&&c>=0&&(!via[c]||d<via[c].d))via[c]={d,to:n,how:LINK[k]}}}
+  for(const c in via)starts.push([+c,via[c].d]);return fields[name]={...spread(f,starts),via}}
+function simplify(p,e=1.5){if(p.length<3)return p;const a=p[0],b=p.at(-1),dx=b[0]-a[0],dy=b[1]-a[1],L=Math.hypot(dx,dy)||1;let m=0,k=0;p.forEach((q,i)=>{const d=Math.abs(dx*(q[1]-a[1])-dy*(q[0]-a[0]))/L;if(d>m){m=d;k=i}});return m<=e?[a,b]:[...simplify(p.slice(0,k+1),e).slice(0,-1),...simplify(p.slice(k),e)]}
+function word(u,v){const a=Math.atan2(u[0]*v[1]-u[1]*v[0],u[0]*v[0]+u[1]*v[1])*180/Math.PI,b=Math.abs(a);return b<30?'':(b<60?'bear ':b>130?'turn sharp ':'turn ')+(a>0?'left':'right')}
+function guide(f,name,p){const R=field(name);if(!R)return null;let c=at(f,p);if(c<0||!isFinite(R.D[c]))return null;const cells=[pos(f,c)];while(R.B[c]>=0){c=R.B[c];cells.push(pos(f,c))}
+  const end=R.via[c],s=simplify(cells),m=[];for(let i=1;i<s.length;i++){const v=[s[i][0]-s[i-1][0],s[i][1]-s[i-1][1]];if(m.length&&!word(m.at(-1),v))m[m.length-1]=[m.at(-1)[0]+v[0],m.at(-1)[1]+v[1]];else m.push(v)}
+  const len=v=>Math.round(Math.hypot(...v)),total=Math.round((cells.length-1)*C*1.08),stop=end?`take the ${end.how} to ${end.to}`:`arrive at ${goal}`;
+  const cap=t=>t[0].toUpperCase()+t.slice(1);let say=total<6?cap(stop):m.length<2?`In ${total} m, ${stop}`:`In ${Math.max(1,len(m[0]))} m, ${word(m[0],m[1])}`;
+  return{cells,say,then:total<6?'':m.length<2?'':`${total} m to go on this floor, then ${stop}.`}}
+function draw(name){const f=F[name],m=$('map');m.replaceChildren();const g=el('g');
+  g.append(el('path',{class:'out',d:f.outline.map(r=>path(r,f.h)).join('')}));
+  for(const[n,rs]of f.units){const shop=n&&!SKIP.test(n)&&!/chukou|weishengjian|xishoujian/i.test(n),e=el('path',{class:shop?'named'+(n===goal?' goal':''):'unit',d:rs.map(r=>path(r,f.h)).join('')});if(shop){e.append(el('title',{},n));e.addEventListener('click',()=>choose(n))}g.append(e)}
+  const said=[];for(const[n,rs]of f.units){const b=box(rs[0]),w=b[2]-b[0],link=LINK[n],shop=n&&!SKIP.test(n)&&!/chukou/i.test(n);if(!link&&!shop)continue;const t=link?link[0].toUpperCase()+link.slice(1):/weishengjian|xishoujian/i.test(n)?'Toilets':n,size=link?1.9:Math.min(3,Math.max(1.5,1.7*w/t.length)),q=mid(rs[0]);if(!link&&w<t.length*.75)continue;if(said.some(s=>Math.abs(s[0]-q[0])<(s[2]+t.length*size*.55)/2&&Math.abs(s[1]-q[1])<size*1.1))continue;said.push([...q,t.length*size*.55]);
+    const x=el('text',{x:q[0],y:f.h-q[1]+size*.35,'font-size':size,class:link?'move':''},t);if(n===goal)x.style.fill='#fff';g.append(x)}
+  m.append(g,el('path',{id:'way',fill:'none',stroke:'var(--way)','stroke-width':1.3,'stroke-linejoin':'round','stroke-linecap':'round'}),el('circle',{id:'ring',r:1.7,fill:'none',stroke:'var(--true)','stroke-width':.6}),el('circle',{id:'halo',r:5,fill:'var(--way)',opacity:.18}),el('circle',{id:'dot',r:1.7,fill:'var(--way)',stroke:'#fff','stroke-width':.6}));shown=name}
+function place(i){const a=Math.floor(i),b=Math.min(a+1,walk.t.length-1),k=i-a,mix=v=>[v[a][0]+(v[b][0]-v[a][0])*k,v[a][1]+(v[b][1]-v[a][1])*k];return{est:mix(walk.est),tru:mix(walk.true),floor:order[walk.estFloor[a]]}}
+const whole=(f,k)=>{f.box??=box(f.units.filter(u=>u[0]).flatMap(u=>u[1].flat()));const[a,b,c,d]=f.box;return[(a+c)/2,f.h-(b+d)/2,Math.max(c-a,(d-b)/k)*1.06]};
+let routed=-9,step=null;
+function frame(force){const n=walk.t.length-1,i=Math.min(n,(time-walk.t[0])*2),p=place(Math.max(0,i)),f=F[p.floor];if(shown!==p.floor){draw(p.floor);view=null;force=true}
+  const y=v=>f.h-v[1];for(const id of['dot','halo']){$(id).setAttribute('cx',p.est[0]);$(id).setAttribute('cy',y(p.est))}$('ring').setAttribute('cx',p.tru[0]);$('ring').setAttribute('cy',y(p.tru));$('ring').style.display=$('truth').checked&&walk.floor===p.floor?'':'none';
+  const m=$('map'),ratio=m.clientHeight/m.clientWidth,want=$('follow').checked?[p.est[0],y(p.est),m.clientWidth<600?60:span]:whole(f,ratio);view=view&&!force?view.map((v,k)=>v+(want[k]-v)*.12):want;m.setAttribute('viewBox',[view[0]-view[2]/2,view[1]-view[2]*ratio/2,view[2],view[2]*ratio].join(' '));
+  if(force||Math.abs(time-routed)>1){routed=time;step=guide(f,p.floor,p.est);$('way').setAttribute('d',step?'M'+step.cells.map(c=>c[0]+' '+(f.h-c[1])).join('L'):'');$('say').textContent=step?step.say:goal?`No route to ${goal} from here`:'Where to?';$('then').textContent=step?step.then:'Pick a shop to see the way.';$('gap').textContent=walk.floor===p.floor?Math.hypot(p.est[0]-p.tru[0],p.est[1]-p.tru[1]).toFixed(1)+' m':'Wrong floor'}}
+function tick(now){const dt=Math.min(.1,(now-last)/1000);last=now;if(playing){time+=dt*$('speed').value;if(time>walk.t.at(-1)+2)time=walk.t[0]}if(playing||view)frame();requestAnimationFrame(tick)}
+function choose(n){goal=n;fields={};$('shop').value=n;$('hits').replaceChildren();if(shown)draw(shown);frame(true)}
+function pick(i){walk=W[i];time=walk.t[0];routed=-9;frame(true)}
+fetch('mall.json').then(r=>{if(!r.ok)throw 0;return r.json()}).then(d=>{
+  for(const r of d)if(r.type==='floor'){F[r.name]=r;order.push(r.name)}else W.push(r);
+  const shops=new Map;for(const n of order)for(const[u]of F[n].units)if(u&&!SKIP.test(u)&&!/chukou|weishengjian|xishoujian/i.test(u))shops.set(u,(shops.get(u)||new Set).add(n));
+  const list=()=>{const q=$('shop').value.trim().toLowerCase(),hit=[...shops].filter(([n])=>n.toLowerCase().includes(q)).sort((a,b)=>a[0].length-b[0].length).slice(0,30);$('hits').replaceChildren(...hit.map(([n,s])=>{const li=document.createElement('li'),b=document.createElement('button'),w=document.createElement('span');b.textContent=n;w.textContent=[...s].join(', ');b.append(w);b.addEventListener('click',()=>choose(n));li.append(b);return li}))};
+  $('shop').addEventListener('input',list);$('shop').addEventListener('focus',()=>{$('shop').select();const v=$('shop').value;$('shop').value='';list();$('shop').value=v});
+  $('shop').addEventListener('keydown',e=>{if(e.key==='Enter')$('hits').querySelector('button')?.click();if(e.key==='Escape')$('hits').replaceChildren()});document.addEventListener('click',e=>{if(!e.target.closest('.find'))$('hits').replaceChildren()});
+  W.forEach((w,i)=>{const o=document.createElement('option');o.value=i;o.textContent=`Floor ${w.floor}, ${Math.round(w.t.at(-1))} s`;$('walk').append(o)});
+  $('walk').addEventListener('change',e=>pick(+e.target.value));$('play').addEventListener('click',()=>{playing=!playing;$('play').textContent=playing?'Pause':'Play'});$('play').textContent=playing?'Pause':'Play';
+  for(const i of['follow','truth'])$(i).addEventListener('change',()=>frame(true));
+  const first=Math.max(0,W.findIndex(w=>w.floor==='F1'));$('walk').value=first;walk=W[first];goal=['NIKE','UNIQLO'].find(n=>shops.has(n))||[...shops.keys()][0];$('shop').value=goal;pick(first);requestAnimationFrame(tick)
+}).catch(()=>{$('say').textContent='The map data did not load';$('then').textContent='Reload the page to try again.'})
+}</script></body></html>
