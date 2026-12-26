@@ -1,6 +1,7 @@
 import csv
 import json
 import pickle
+import re
 import shutil
 
 import numpy as np
@@ -229,3 +230,15 @@ def test_locate_explains_itself(simulated, tmp_path, capsys):
             go(*extra, **kwargs)
     go()
     assert (tmp_path / "new" / "t.csv").exists()
+
+
+def test_locate_warns_when_the_wifi_has_changed(simulated, tmp_path, capsys):
+    changed = tmp_path / "changed"
+    shutil.copytree(simulated / "lost", changed)
+    go = lambda walk: ip.main(["locate", "--model", str(simulated / "b.model"), "--walk", str(walk), "--out", str(tmp_path / "t.csv")])
+    go(changed)
+    assert "WARNING" not in capsys.readouterr().out
+    text = (changed / "signals.csv").read_text(encoding="utf-8")
+    (changed / "signals.csv").write_text(re.sub(r"wifi-(\d*[02468])\b", r"new-\1", text), encoding="utf-8")      # half of the access points were replaced
+    go(changed)
+    assert "knows only" in capsys.readouterr().out

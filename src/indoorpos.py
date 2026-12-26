@@ -32,6 +32,7 @@ from mall_data import FloorPlan, Trace, make_trace, mark_copies
 MODEL_FORMAT = 2
 MIN_WALKS, MIN_FLOOR_WALKS = 20, 5      # fewer walks than this cannot be tested
 MAX_HOURS, MAX_SPAN = 2, 5000.0         # a longer recording or a larger floor means wrong units
+KNOWN_WIFI = 0.6                        # below this share of strong Wi-Fi in the survey, positions failed in two of three malls
 
 
 # ---------------------------------------------------------------- reading recordings
@@ -395,6 +396,13 @@ def follow(model: Dict, walk: Trace, every: float = 1.0) -> List[Tuple[float, st
     return [(float(t), floors[f], float(x), float(y)) for t, f, (x, y) in zip(ask, floor, est) if np.isfinite(x)]
 
 
+# The share of the 20 strongest access points of each scan that the survey knows. A low share means that the building's
+# Wi-Fi has changed since. In 12 malls visited again, it was over 0.9 within a month and under 0.5 where positions failed.
+def known_wifi(model: Dict, walk: Trace) -> float:
+    shares = [np.mean([names[k] in model["vocab"] for k in np.argsort(-level)[:20]]) for _, names, level, _ in walk.wifi]
+    return float(np.mean(shares)) if shares else np.nan
+
+
 def fit(args) -> None:
     name, traces, plans, notes = read_building(args.data, args.building)
     found = report(name, traces, plans, notes)
@@ -441,6 +449,10 @@ def locate(args) -> List[Tuple]:
         csv.writer(f).writerows([("time", "floor", "x", "y")] + [(f"{zero + t:.1f}", fl, f"{x:.2f}", f"{y:.2f}") for t, fl, x, y in found])
     t, fl, x, y = found[-1]
     print(f"{len(found)} positions saved in {args.out}. Last one: {fl}, x {x:.1f} m, y {y:.1f} m")
+    known = known_wifi(model, trace)
+    if known < KNOWN_WIFI:
+        print(f"WARNING: the survey knows only {known:.0%} of the strongest Wi-Fi signals in this recording. The building's Wi-Fi has probably changed, "
+              "and positions can be far off. Survey the building again.")
     return found
 
 

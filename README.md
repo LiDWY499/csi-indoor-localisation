@@ -20,7 +20,7 @@ GPS is unreliable indoors. Wi-Fi Channel State Information (CSI) captures signal
 
 ## indoorpos: how well could a phone be positioned in your building?
 
-A command-line tool that grew out of this project. It learns a building from recorded walks, measures its own accuracy on walks it never saw, and follows new recordings. It uses Wi-Fi, Bluetooth beacons, steps, the floor plan and the magnetic field. It runs on an ordinary computer. (The 4.1 m quoted below adds a Transformer. The tool's own method, nearest neighbours with step tracking, had a median error of 4.5 m in the same test.)
+A command-line tool that grew out of this project. It learns a building from recorded walks, measures its own accuracy on walks it never saw, and follows new recordings. It uses Wi-Fi, Bluetooth beacons, steps, the floor plan and the magnetic field. It runs on an ordinary computer. (The 3.7 m quoted below adds a Transformer. The tool's own method, nearest neighbours with steps and the magnetic field, had a median error of 4.3 m in the same test.)
 
 ```sh
 python -m pip install .
@@ -31,7 +31,7 @@ indoorpos try
 
 ## Towards mall navigation
 
-The long-term goal is an indoor "GPS" for shopping malls. Tests on more public datasets showed that CSI fingerprints do not suit it. A fingerprint marks a spot, not an area: models recognised a spot 88 % of the time later in the same recording and failed half a metre away, and on a dataset surveyed every centimetre, fingerprints 3 cm apart were already mostly unrelated. Ordinary phone signals do much better. On held-out walks in 36 real malls, Wi-Fi and Bluetooth strength with step tracking gave a median error of 4.1 m in a typical mall, the right floor 99.7 % of the time and the right direction to a shop 88 % of the time. Malls with more Bluetooth beacons did better. Bluetooth beacons keep it working on a phone that rarely scans for Wi-Fi: its median error fell from 13.4 m to 5.9 m. Those walks were often recorded minutes after a survey walk, with more Wi-Fi scans than phones now allow, so they are the easy case. Few other phones have been tested so far, and later visits failed badly in two of twelve malls. See [the mall results](docs/MALL.md), which also explain how to run the interactive demo.
+The long-term goal is an indoor "GPS" for shopping malls. Tests on more public datasets showed that CSI fingerprints do not suit it. A fingerprint marks a spot, not an area: models recognised a spot 88 % of the time later in the same recording and failed half a metre away, and on a dataset surveyed every centimetre, fingerprints 3 cm apart were already mostly unrelated. Ordinary phone signals do much better. In a typical one of 33 real malls, Wi-Fi, Bluetooth beacons, steps and the magnetic field placed half of the positions on held-out walks within 3.7 m, with the right floor 99.5 % of the time and the right direction to a shop 89 % of the time. The survey matters more than the method: half as many survey walks cost 1.9 m, and a survey more than three months old cost 3.4 m in the typical mall. Beacons alone, all that an iPhone gives an app, are enough only in malls with many of them. See [the mall results](docs/MALL.md), which also explain how to run the interactive demo.
 
 ## Reported results
 

@@ -21,14 +21,16 @@ The modules are installed under plain names such as `mall_data`, so use a virtua
 
 ## Your own building
 
-1. **Survey.** Walk every corridor with a phone held flat, in both directions, recording Wi-Fi scans, Bluetooth beacons and motion sensors. Mark your true position at the start, at the end, and at **every corner** in between. Record at least 20 walks, and 5 on each floor.
-2. **Survey again** at least a week later, with 10 walks or more on the same floors; the test of a later visit needs that many. Signals change, and only a later visit shows by how much.
+1. **Survey.** Walk every corridor with a phone held flat, in both directions, recording Wi-Fi scans, Bluetooth beacons and motion sensors. Mark your true position at the start, at the end, and at **every corner** in between. Record at least 20 walks, and 5 on each floor. More is better: in 33 malls, half as many survey walks cost 1.9 m.
+2. **Survey again** at least a week later, with 10 walks or more on the same floors; the test of a later visit needs that many. Signals change, and only a later visit shows by how much. Plan to repeat the survey every few months: in 12 malls the error hardly changed within a month, but rose by 3.4 m in the typical mall after three months or more.
 3. **Check** the files: `indoorpos check --data my_building`. It looks for the mistakes that spoil results: wrong units, clocks that disagree, missed corners, a plan that is upside down.
 4. **Test**: `indoorpos test --data my_building --out results`. The answer is in `results/report.md`.
 5. **Learn** from all walks: `indoorpos fit --data my_building --model my_building.model`
 6. **Follow** a new recording: `indoorpos locate --model my_building.model --walk new_recording --out track.csv`
 
 `track.csv` holds the time on the recording's own clock, the floor, x and y, once a second. Every position uses only what the phone had received by then, so it is what an app could have shown. Step detection waits up to a second to be sure of a step.
+
+`locate` warns you when the survey knows fewer than 60 % of the strongest Wi-Fi signals in a recording. The building's Wi-Fi has then probably changed, and positions can be far off.
 
 `test --transformer` also tests a Transformer averaged with the usual method. `fit` and `locate` do not use it, so this shows only what it could add.
 
@@ -61,7 +63,7 @@ Recordings in the format of [Indoor Location Competition 2.0](https://github.com
 
 ## How it works
 
-1. **Signals.** The new scan is compared with every scan from the survey, and the most similar ones vote on the floor and position (weighted k-nearest neighbours). Averaging this with a small Transformer lowered the mean error by 0.6 m in [36 malls](MALL.md#36-malls-mloc), at a much higher cost.
+1. **Signals.** The new scan is compared with every scan from the survey, and the most similar ones vote on the floor and position (weighted k-nearest neighbours). Averaging this with a small Transformer lowered the mean error by 0.6 m in [33 malls](MALL.md#36-malls-mloc), at a much higher cost.
 2. **Steps and walls.** A particle filter moves 500 guesses with every step and keeps those that fit the signals and the floor plan. Step length and the direction of the plan are learnt from the survey.
 3. **Magnetic field.** Steel in the building bends the earth's field, and the pattern stays. The filter compares the field at every step with a map made from the survey, and learns how far the phone's own compass is off.
 
@@ -69,7 +71,7 @@ The settings are chosen on walks that are used neither for learning nor for test
 
 ## Limits
 
-- It works only where someone has surveyed, and only until the signals change too much. In two of twelve malls, a visit at least a week later failed badly.
+- It works only where someone has surveyed, and only until the signals change too much. In two of twelve malls, a visit about six and eleven months later failed badly.
 - The surveyors in the tests held the phone flat in front of them. A phone in a pocket or bag has not been tested.
 - Few phone models have been tested.
 - The accuracy on walks from the same days flatters. Such walks are often minutes away from a survey walk; a later visit is the honest test.

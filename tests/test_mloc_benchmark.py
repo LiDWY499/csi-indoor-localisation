@@ -82,6 +82,8 @@ def test_malls_run_resume_and_combine(tmp_path, capsys):
     assert "2 malls finished" in text and "| lsm6dsm / lsm6dsm gyro / akm09918 | 1 | 12 |" in text
     assert "| New phone - usual phone | 1 |" in text and "| new-walk, beacons only - all Wi-Fi | 2 |" in text
     assert "| beacons 0 %, Wi-Fi every 30 s | 2 |" in text and "| new-walk: random place |" in text
+    changes = {line.split(",")[0] for line in (out / "summary_changes.csv").read_text(encoding="utf-8").splitlines()}
+    assert {"survey 50 %", "Hybrid - k-NN", "without plan"} <= changes
     assert (out / "malls" / "noplan" / "models" / "noplan_new-walk_signal.pt").exists()
 
     before = {p: p.stat().st_mtime_ns for p in out.glob("malls/*/done.json")}
@@ -236,19 +238,52 @@ def test_worker_processes_do_not_load_pytorch():
     assert (True, False) in loaded and not any(torch for _, torch in loaded)
 
 
-def test_figures_are_drawn_from_the_table_of_malls(tmp_path):
+def test_figures_are_drawn_from_the_results(tmp_path):
     import paper_figures
-    rng, path = np.random.default_rng(0), tmp_path / "malls.csv"
+    rng, folder = np.random.default_rng(0), tmp_path / "results"
+    folder.mkdir()
+    with pytest.raises(SystemExit, match="Run mloc_benchmark.py summary first"):
+        paper_figures.main(["--results", str(folder)])
     curve = ",".join(f"error_{q}" for q in range(5, 100, 5))
-    lines = [f"mall,beacons_heard_per_scan,New walk,Wi-Fi every 30 s,Later visit,{curve}"]
+    lines = [f"mall,beacons_heard_per_scan,New walk,Wi-Fi every 30 s,Beacons only,Later visit,{curve}"]
     for k in range(9):
         error = np.sort(rng.exponential(5, 19)).round(2)
         later = "" if k % 2 else 7.5                                         # not every mall was visited again
-        lines.append(f"m{k},{k},{error[9]},{error[9] + 1:.2f},{later}," + ",".join(map(str, error)))
-    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
-    paper_figures.main(["--malls", str(path), "--out-dir", str(tmp_path / "f")])
-    assert sorted(f.name for f in (tmp_path / "f").iterdir()) == [f"{n}.{k}" for n in ("1_malls", "2_beacons", "3_errors") for k in ("pdf", "png")]
-    assert all(f.stat().st_size > 5000 for f in (tmp_path / "f").iterdir())
-    path.write_text("a,b\n1,2\n", encoding="utf-8")
+        lines.append(f"m{k},{k},{error[9]},{error[9] + 1:.2f},{error[9] + 4:.2f},{later}," + ",".join(map(str, error)))
+    (folder / "summary_selected_malls.csv").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    paper_figures.main(["--results", str(folder)])
+    names = lambda: sorted(f.name for f in (folder / "figures").iterdir())
+    assert names() == [f"{n}.{k}" for n in ("1_malls", "2_beacons", "3_errors") for k in ("pdf", "png")]
+    (folder / "summary_selected_changes.csv").write_text("change,malls,metres,low,high\nsurvey 50 %,9,1.9,1.6,2.2\nHybrid - k-NN,9,-0.6,-0.8,-0.3\nwithout plan,4,0.1,nan,nan\n", encoding="utf-8")
+    (folder / "explain.csv").write_text("mall,split,days_after_last_training_walk,median_error,strong_wifi_known\n" + "".join(
+        f"m{k},{split},{10 ** (k + 1)},{error},{0.5 if k else ''}\n" for k in range(3) for split, error in (("first visit again", 3), ("later-visit", 5 * k + 4))), encoding="utf-8")
+    paper_figures.main(["--results", str(folder)])
+    assert len(names()) == 10 and all(f.stat().st_size > 5000 for f in (folder / "figures").iterdir())
+    (folder / "summary_selected_malls.csv").write_text("a,b\n1,2\n", encoding="utf-8")
     with pytest.raises(SystemExit, match="not a table of malls"):
-        paper_figures.main(["--malls", str(path), "--out-dir", str(tmp_path / "f")])
+        paper_figures.main(["--results", str(folder)])
+
+
+def test_the_age_of_the_survey_is_compared_with_the_rise():
+    rows = []
+    for k in range(10):
+        days = [8, 9, 12, 20, 30, 90, 120, 200, 300, 400][k]
+        base = {"mall": f"m{k}", "beacons_known": 0.9, "beyond_5m": 0.0}
+        rows += [{**base, "split": "first visit again", "median_error": 3.0, "days_after_last_training_walk": 0, "strong_wifi_known": 1.0},
+                 {**base, "split": "later-visit", "median_error": 3.0 + days / 50, "days_after_last_training_walk": days, "strong_wifi_known": 1 - days / 500}]
+    text = "\n".join(mloc.age_lines(rows))
+    assert "| days since the survey | 10 | +1.00" in text and "| strong Wi-Fi still known | 10 | -1.00" in text
+    assert "beacons still known" not in text                                 # the same everywhere, so it cannot explain anything
+    assert "within 60 days: +0.24 m (5 malls)" in text and "after 60 days or more: +4.00 m (5 malls)" in text
+    assert mloc.age_lines(rows[:8]) == []                                    # too few malls
+
+
+def test_summary_command_also_leaves_out_the_development_malls(tmp_path, monkeypatch):
+    seen = []
+    monkeypatch.setattr(mloc, "summary", lambda args, quiet=False: seen.append(args.exclude))
+    for name in ("some-mall", mloc.DEVELOPMENT[0]):
+        (tmp_path / "malls" / name).mkdir(parents=True)
+        (tmp_path / "malls" / name / "done.json").write_text("{}")
+    mloc.main(["summary", "--out-dir", str(tmp_path)])
+    mloc.main(["summary", "--out-dir", str(tmp_path), "--exclude", "some-mall"])
+    assert seen == [None, mloc.DEVELOPMENT, ["some-mall"]]

@@ -328,20 +328,22 @@ def run(args) -> None:
             summary(args, quiet=True)
         except Exception:                        # the malls are saved; "summary" can be repeated at any time
             print("  the summary so far could not be made:\n" + traceback.format_exc(), flush=True)
-    summary(args)
-    if any(m in DEVELOPMENT for m in order) and set(order) - set(DEVELOPMENT):
-        summary(argparse.Namespace(**{**vars(args), "exclude": DEVELOPMENT}), quiet=True)
+    both_summaries(args)
 
 
 # ---------------------------------------------------------------- all malls together
 
 # Mean over malls with a 95 % interval from resampling malls.
 def across(values: List[float], reps: int = 5000) -> str:
+    mean, low, high = interval_over_malls(values, reps)
+    return f"{mean:.2f}" if np.isnan(low) else f"{mean:.2f} [{low:.2f}, {high:.2f}]"
+
+
+def interval_over_malls(values: List[float], reps: int = 5000) -> Tuple[float, float, float]:
     v = np.asarray(values, dtype=float)
     if len(v) < 5:
-        return f"{v.mean():.2f}"
-    low, high = np.percentile(np.random.default_rng(0).choice(v, (reps, len(v))).mean(axis=1), [2.5, 97.5])
-    return f"{v.mean():.2f} [{low:.2f}, {high:.2f}]"
+        return float(v.mean()), np.nan, np.nan
+    return (float(v.mean()), *np.percentile(np.random.default_rng(0).choice(v, (reps, len(v))).mean(axis=1), [2.5, 97.5]).tolist())
 
 
 # Mean errors of two score tables on the waypoints that both could score.
@@ -415,14 +417,16 @@ def summary(args, quiet: bool = False) -> None:
     pairs += [("Later visit - first visit again", ("later-visit", best), ("first visit again", best)), ("Later visit, Wi-Fi every 30 s - all Wi-Fi", ("later-visit, Wi-Fi every 30 s", best), ("later-visit", best)),
               ("New phone - usual phone", ("new-phone", best), ("new-walk", best))]
     lines += ["", "| Difference in mean error, same malls | Malls | Metres [95% CI] | Typical mall | Lower in | Wilcoxon p |", "| --- | --- | --- | --- | --- | --- |"]
+    changes = []
     for name, a, b in pairs:
         both = [s for s in error.get(a, {}) if s in error.get(b, {})]
         if both and a != b:
             same_walks = a[0].split(",")[0] == b[0].split(",")[0]
             d = [x - y for x, y in (on_shared_waypoints(malls[s][a], malls[s][b]) for s in both)] if same_walks else [error[a][s] - error[b][s] for s in both]
             lines.append(f"| {name} | {len(d)} | {across(d)} | {np.median(d):+.2f} | {sum(x < 0 for x in d)} of {len(d)} malls | {signed_rank(d)} |")
+            changes.append((name, d))
 
-    lines += study_lines(studies) + direction_lines(turns, best) + mall_lines(info, malls, best)
+    lines += study_lines(studies, changes) + direction_lines(turns, best) + mall_lines(info, malls, best)
     where = lambda c: next(iter(c["gait"])).split("/")[0] + "/new-walk"
     for method in dict.fromkeys((family, "knn")):
         last = [f.get("+walk+magnetic", f["+walk"]) for f in (c[f"{where(c)}/{method}"]["filter"] for c in chosen.values() if f"{where(c)}/{method}" in c)]
@@ -467,13 +471,24 @@ def summary(args, quiet: bool = False) -> None:
     lines += ["A new phone usually comes with a different day too, so compare it with the later visit before blaming the phone. Phones are told apart by their sensor names only."]
     stem = "summary_selected" if args.exclude else "summary"
     (out / f"{stem}.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
-    for name, content in ((f"{stem}.csv", rows), (f"{stem}_malls.csv", table)):
+    changes = [dict(zip(("change", "malls", "metres", "low", "high"), (name, len(d), *interval_over_malls(d)))) for name, d in changes]
+    for name, content in ((f"{stem}.csv", rows), (f"{stem}_malls.csv", table), (f"{stem}_changes.csv", changes)):
+        if not content:
+            continue
         with open(out / name, "w", newline="", encoding="utf-8") as f:
             w = csv.DictWriter(f, fieldnames=list(content[0]))
             w.writeheader()
             w.writerows(content)
     if not quiet:
         print("\n" + "\n".join(lines))
+
+
+# All malls, and without the ones used for development, unless the malls to leave out were named.
+def both_summaries(args) -> None:
+    summary(args)
+    finished = {f.parent.name for f in (Path(args.out_dir) / "malls").glob("*/done.json")}
+    if not args.exclude and finished & set(DEVELOPMENT) and finished - set(DEVELOPMENT):
+        summary(argparse.Namespace(**{**vars(args), "exclude": DEVELOPMENT}), quiet=True)
 
 
 # Median over malls with a 95 % interval from resampling malls.
@@ -490,8 +505,9 @@ def signed_rank(d: List[float]) -> str:
     return f"{wilcoxon(d).pvalue:.1g}" if len(d) >= 6 and any(d) else "-"
 
 
-# The extra tests of mall_studies.py, each against the full method on the same waypoints.
-def study_lines(studies: Dict[str, Dict[str, np.ndarray]]) -> List[str]:
+# The extra tests of mall_studies.py, each against the full method on the same waypoints. Differences are also added to `changes`.
+def study_lines(studies: Dict[str, Dict[str, np.ndarray]], changes: List[Tuple[str, List[float]]] = None) -> List[str]:
+    changes = [] if changes is None else changes
     names = list(dict.fromkeys(n for s in studies.values() for n in s))
     if not names:
         return []
@@ -503,6 +519,7 @@ def study_lines(studies: Dict[str, Dict[str, np.ndarray]]) -> List[str]:
         base = "beacons 100 %, Wi-Fi every 30 s" if name.endswith("every 30 s") else "beacons 100 %, all Wi-Fi"
         have = [s for s in studies.values() if name in s and base in s]
         d = [a - b for a, b in (on_shared_waypoints(s[name], s[base]) for s in have)]
+        changes += [(name, d)] if name != base else []
         lines.append(f"| {name} | {len(have)} | {across([s[name][:, 1].mean() for s in have])} | {np.median([np.median(s[name][:, 1]) for s in have]):.2f} | "
                      + ("- | - |" if name == base else f"{across(d)} | {sum(x > 0 for x in d)} of {len(d)} |"))
     other = [s for s in studies.values() if "other times: other times" in s]
@@ -521,6 +538,7 @@ def study_lines(studies: Dict[str, Dict[str, np.ndarray]]) -> List[str]:
             if found:
                 f = np.array(found)
                 lines.append(f"| {label} | {len(f)} | {f[:, 0].mean():.0%} | {across(f[:, 1])} | {across(f[:, 2])} | {across(f[:, 3])} | {across(f[:, 1] - f[:, 2])} |")
+                changes.append((f"no walk from the same half hour, {label.lower()} points", (f[:, 1] - f[:, 2]).tolist()))
     return lines
 
 
@@ -612,6 +630,33 @@ def explain_mall(traces: List[Trace], scores: Dict[str, np.ndarray], apart: Dict
     return rows
 
 
+# Does the error grow with the age of the survey, or with the share of access points it still knows?
+def age_lines(rows: List[Dict]) -> List[str]:
+    from scipy.stats import rankdata, spearmanr
+    find = lambda split: {r["mall"]: r for r in rows if r["split"] == split}
+    before, later = find("first visit again"), find("later-visit")
+    both = [m for m in later if m in before]
+    if len(both) < 8:
+        return []
+    rise = np.array([later[m]["median_error"] - before[m]["median_error"] for m in both])
+    lines = ["", "| Rise of the median error on the later visit against | Malls | Rank correlation [95% CI] | p |", "| --- | --- | --- | --- |"]
+    picks = np.random.default_rng(0).integers(0, len(both), (3000, len(both)))
+    for name, key in (("days since the survey", "days_after_last_training_walk"), ("strong Wi-Fi still known", "strong_wifi_known"), ("beacons still known", "beacons_known"), ("points beyond 5 m from the survey", "beyond_5m")):
+        x = np.array([np.nan if later[m][key] is None else later[m][key] for m in both], dtype=float)
+        if np.isnan(x).any() or len(set(x)) < 3:
+            continue
+        with np.errstate(all="ignore"):
+            draws = [np.corrcoef(rankdata(x[p]), rankdata(rise[p]))[0, 1] for p in picks]
+        low, high = np.nanpercentile(draws, [2.5, 97.5])
+        result = spearmanr(x, rise)
+        lines.append(f"| {name} | {len(both)} | {result.statistic:+.2f} [{low:+.2f}, {high:+.2f}] | {result.pvalue:.1g} |")
+    days = np.array([later[m]["days_after_last_training_walk"] for m in both])
+    for name, on in (("within 60 days", days < 60), ("after 60 days or more", days >= 60)):
+        if on.any():
+            lines.append(f"\nMedian rise {name}: {np.median(rise[on]):+.2f} m ({on.sum()} malls).")
+    return lines
+
+
 def explain(args) -> None:
     out, members = Path(args.out_dir), list_members(args.data)
     rows = []
@@ -653,6 +698,7 @@ def explain(args) -> None:
         if chosen:
             extra = lambda key: across([r[key] - base[r["mall"]][key] for r in chosen if r[key] is not None and base[r["mall"]][key] is not None])
             lines.append(f"| {label} | {len(chosen)} | {extra('mean_error')} | {extra('mean_error_on_covered_ground')} |")
+    lines += age_lines(rows)
     lines += ["", f"Method: {args.method}. Covered ground is within 3 m of a training walk. A floor shift is the median error vector of a floor with at least five test walks; "
               "removing it helps only if all errors on a floor point the same way. Strong Wi-Fi is the 20 strongest signals of each scan; known means heard in at least three training walks."]
     (out / "explain.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
@@ -662,7 +708,7 @@ def explain(args) -> None:
 def main(argv: Iterable[str] = None) -> None:
     p = argparse.ArgumentParser(description="Test the mall positioning models across the MLoc malls")
     sub = p.add_subparsers(dest="command", required=True)
-    for name, func in (("inventory", inventory), ("run", run), ("summary", summary), ("explain", explain)):
+    for name, func in (("inventory", inventory), ("run", run), ("summary", both_summaries), ("explain", explain)):
         c = sub.add_parser(name)
         c.add_argument("--out-dir", required=True)
         if name != "summary":
